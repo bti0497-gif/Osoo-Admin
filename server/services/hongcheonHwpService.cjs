@@ -185,15 +185,18 @@ async function ensureHongcheonCertificatesFromDrive(year, month) {
 /**
  * 홍천 증빙 이미지 및 필수 파일 상태 진단 (Drive 자동 동기화 포함)
  */
-async function getHongcheonEvidenceStatus(year, month) {
+async function getHongcheonEvidenceStatus(year, month, options = {}) {
+  const { skipSync = false } = options;
   const numYear = Number(year) || 2026;
   const numMonth = Number(month) || 10;
   const targetYm = `${numYear}${String(numMonth).padStart(2, '0')}`;
   const desktop = getPrimaryDesktop();
 
-  try {
-    await ensureSettlementEvidence({ siteName: '홍천휴게소(양양방향)', year: numYear, month: numMonth, targetYm });
-  } catch (_) {}
+  if (!skipSync) {
+    try {
+      await ensureSettlementEvidence({ siteName: '홍천휴게소(양양방향)', year: numYear, month: numMonth, targetYm });
+    } catch (_) {}
+  }
 
   // 1. 홍천 마감자료 폴더
   const settlementDir = path.join(desktop, '월정산', '홍천마감자료', targetYm);
@@ -263,8 +266,14 @@ async function getHongcheonEvidenceStatus(year, month) {
   // 대표 계산서 (UI 미리보기용)
   const invoice = invoiceSalesService || invoiceSalesSludge || invoiceMedicine || invoiceCandidates[0] || null;
 
-  // 성적서 4장 (바탕화면에 없으면 Drive 자동 검색 다운로드 후 반환)
-  const certs = await ensureHongcheonCertificatesFromDrive(numYear, numMonth);
+  // 성적서 4장 (skipSync 시 Drive 네트워크 호출 없이 로컬에서만 즉시 수집)
+  let certs = [];
+  if (skipSync) {
+    const certDir = getEvidenceCacheDir('성적서', targetYm);
+    certs = findFiles([settlementDir, certDir], /홍천.*성적서|성적서.*홍천|mlss.*홍천|홍천.*mlss/i, 10);
+  } else {
+    certs = await ensureHongcheonCertificatesFromDrive(numYear, numMonth);
+  }
 
   // 수리수선비 계산서 (선택 사항)
   const repairFiles = findFiles(searchDirs, /수리수선비|수리/i);

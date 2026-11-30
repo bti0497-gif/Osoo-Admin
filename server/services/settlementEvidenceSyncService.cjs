@@ -348,7 +348,17 @@ async function ensureSettlementEvidence({ siteName, year, month, targetYm: expli
       if (res1 || res2) processed = true;
     } else if (isInvoice) {
       const res = await safeDownloadFile(f.id, path.join(localDirs.invoice, f.name), true);
-      if (res) processed = true;
+      if (res) {
+        processed = true;
+        // 청주휴게소 계산서 예외 보관: 바탕화면 월정산/청주마감자료/{targetYm}/계산서에도 자동 복사
+        if (f.name.includes('청주')) {
+          const cheongjuInvoiceDir = path.join(primaryDesktop, '월정산', '청주마감자료', targetYm, '계산서');
+          try {
+            fs.mkdirSync(cheongjuInvoiceDir, { recursive: true });
+            safeCopyFile(res, path.join(cheongjuInvoiceDir, f.name));
+          } catch (_) {}
+        }
+      }
     } else if (isImage && isWaterAnalysis && localDirs.photoTest) {
       // 수질분석/실험 사진은 즉시 다운로드하지 않고 후보군에 수집 (가장 빠른 1일치 선별용)
       waterAnalysisCandidates.push(f);

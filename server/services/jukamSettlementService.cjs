@@ -3,7 +3,7 @@
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
-const { execFile } = require('child_process');
+const { execFile, execFileSync } = require('child_process');
 const sharp = require('sharp');
 
 const { getMonthlyReportData, transformToReportData } = require('./monthlyReportService.cjs');
@@ -17,6 +17,29 @@ const JUKAM_BUSAN_SITE_ID = 'fdd44211-5162-4494-838d-fb5f5d6bed69';
 /**
  * Google Drive에서 죽암 해당 월 성적서 파일 자동 검색 및 로컬 다운로드 (서울/부산)
  */
+function safeCopyOrOverwriteWorkbook(src, dest) {
+  try {
+    fs.copyFileSync(src, dest);
+    return;
+  } catch (err) {
+    if (err.code === 'EBUSY') {
+      console.warn(`[jukamSettlementService] ${dest} 파일이 잠겨 있습니다. 백그라운드 엑셀 정리 및 재시도를 진행합니다.`);
+      try {
+        // 백그라운드 좀비 EXCEL 프로세스 정리
+        execFileSync('powershell.exe', ['-NoProfile', '-Command', `Get-Process -Name EXCEL -ErrorAction SilentlyContinue | Where-Object { [string]::IsNullOrWhiteSpace($_.MainWindowTitle) } | Stop-Process -Force`], { windowsHide: true, timeout: 5000 });
+      } catch (_) {}
+
+      try {
+        fs.copyFileSync(src, dest);
+        return;
+      } catch (retryErr) {
+        throw new Error(`엑셀 파일(${path.basename(dest)})이 현재 열려 있어 덮어쓸 수 없습니다. 엑셀을 닫고 다시 시도해 주세요.`);
+      }
+    }
+    throw err;
+  }
+}
+
 async function ensureJukamCertificatesFromDrive(direction = '서울', year, month) {
   const numYear = Number(year) || 2026;
   const numMonth = Number(month) || 9;
@@ -567,17 +590,17 @@ async function generateJukamBusanExcelReport({
   const dateFromCert2 = extractDateFromFilename(path.basename(cleanCerts[1] || ''));
   const dateFromPhoto2 = extractDateFromFilename(path.basename(sludgePhotos[1] || ''));
   const hasEvent2 = (cleanCerts.length >= 2 || sludgePhotos.length >= 2 || sludgeEvents.length >= 2);
+  // 월간운영일지(sludgeEvents)에 반출일 데이터가 1개 있고 반출 사진이 2장인 경우(당일 2회 반출),
+  // 두 번째 사진의 실제 반출일도 sludgeEvents[0].mDotDd이므로 아래 순서로 결정
   const event2Date = hasEvent2
-    ? (sludgeEvents[1]?.mDotDd || dateFromCert2 || dateFromPhoto2 || null)
+    ? (sludgeEvents[1]?.mDotDd || sludgeEvents[0]?.mDotDd || dateFromCert2 || dateFromPhoto2 || null)
     : null;
 
-  const hasEvent1 = Boolean(cleanCerts[0] || sludgePhotos[0] || sludgeEvents.length > 0);
-
-  const cleanCert1Text = hasEvent1 && event1Date ? `슬러지 수거필증(${event1Date})` : (hasEvent1 ? '슬러지 수거필증' : '');
-  const sludgePhoto1Text = hasEvent1 && event1Date ? `슬러지 처리 사진(${event1Date})` : (hasEvent1 ? '슬러지 처리 사진' : '');
-
-  const cleanCert2Text = hasEvent2 && event2Date ? `슬러지 수거필증(${event2Date})` : (hasEvent2 ? '슬러지 수거필증' : '');
-  const sludgePhoto2Text = hasEvent2 && event2Date ? `슬러지 처리 사진(${event2Date})` : (hasEvent2 ? '슬러지 처리 사진' : '');
+  // 각 칸의 캡션 라벨은 해당 칸에 실제 이미지가 존재할 때만 텍스트를 넣고, 이미지가 없는 칸은 빈 문자열("")로 비움
+  const cleanCert1Text = cleanCerts[0] ? (event1Date ? `슬러지 수거필증(${event1Date})` : '슬러지 수거필증') : '';
+  const sludgePhoto1Text = sludgePhotos[0] ? (event1Date ? `슬러지 처리 사진(${event1Date})` : '슬러지 처리 사진') : '';
+  const cleanCert2Text = cleanCerts[1] ? (event2Date ? `슬러지 수거필증(${event2Date})` : '슬러지 수거필증') : '';
+  const sludgePhoto2Text = sludgePhotos[1] ? (event2Date ? `슬러지 처리 사진(${event2Date})` : '슬러지 처리 사진') : '';
 
   const photoPayload = {
     salesInvoice: invMgmt[0] || null,
@@ -621,6 +644,19 @@ function LogMsg($m) {
   Write-Host $m
 }
 
+# PowerShell 5.1 DLR CallSite 캐시 버그(InvalidCastException) 우회용 COM 프로퍼티 설정 함수
+function SetVal($rangeObj, $val) {
+  if ($null -eq $rangeObj) { return }
+  [void]$rangeObj.GetType().InvokeMember("Value2", [System.Reflection.BindingFlags]::SetProperty, $null, $rangeObj, @($val))
+}
+
+function ToDoubleSafe($v) {
+  if ($null -eq $v -or "$v" -eq "") { return 0.0 }
+  $d = 0.0
+  if ([double]::TryParse("$v", [ref]$d)) { return $d }
+  return 0.0
+}
+
 LogMsg "1. Starting Excel COM..."
 $excel = New-Object -ComObject Excel.Application
 try {
@@ -643,11 +679,11 @@ try {
     if ($wsContract) {
       try {
         $rngTitle = $wb.Names.Item("월정산제목").RefersToRange
-        if ($rngTitle) { $rngTitle.Value = "$($data.month)월 오수처리비 정산" }
+        if ($rngTitle) { SetVal $rngTitle "$($data.month)월 오수처리비 정산" }
       } catch {
-        $wsContract.Range("R1").Value = "$($data.month)월 오수처리비 정산"
+        SetVal ($wsContract.Range("R1")) "$($data.month)월 오수처리비 정산"
       }
-      $wsContract.Range("A1").Value = "$($data.month)월 오수처리비 정산"
+      SetVal ($wsContract.Range("A1")) "$($data.month)월 오수처리비 정산"
       LogMsg "Updated '위탁계약 방식' sheet title to $($data.month)월"
     }
   } catch {
@@ -663,9 +699,9 @@ try {
       # 타이틀 갱신
       try {
         $rngProofTitle = $wb.Names.Item("월증빙제목").RefersToRange
-        if ($rngProofTitle) { $rngProofTitle.Value = "$($data.month)월  증빙" }
+        if ($rngProofTitle) { SetVal $rngProofTitle "$($data.month)월  증빙" }
       } catch {
-        $wsProof.Range("A1").Value = "$($data.month)월  증빙"
+        SetVal ($wsProof.Range("A1")) "$($data.month)월  증빙"
       }
 
       # 이미지 삽입 헬퍼 함수 (병합 셀 MergeArea 기준 정밀 중앙 정렬)
@@ -866,24 +902,24 @@ try {
 
         # 날짜 라벨 바인딩 (빈 문자열일 경우 반드시 ""로 초기화하여 템플릿 기본값(8.05 등) 제거)
         if ($photos.cleanCert1Text) {
-          $wb.Names.Item("필증날짜1").RefersToRange.Value2 = $photos.cleanCert1Text
+          SetVal ($wb.Names.Item("필증날짜1").RefersToRange) $photos.cleanCert1Text
         } else {
-          try { $wb.Names.Item("필증날짜1").RefersToRange.Value2 = "" } catch {}
+          try { SetVal ($wb.Names.Item("필증날짜1").RefersToRange) "" } catch {}
         }
         if ($photos.sludgePhoto1Text) {
-          $wb.Names.Item("반출날짜1").RefersToRange.Value2 = $photos.sludgePhoto1Text
+          SetVal ($wb.Names.Item("반출날짜1").RefersToRange) $photos.sludgePhoto1Text
         } else {
-          try { $wb.Names.Item("반출날짜1").RefersToRange.Value2 = "" } catch {}
+          try { SetVal ($wb.Names.Item("반출날짜1").RefersToRange) "" } catch {}
         }
         if ($photos.cleanCert2Text) {
-          $wb.Names.Item("필증날짜2").RefersToRange.Value2 = $photos.cleanCert2Text
+          SetVal ($wb.Names.Item("필증날짜2").RefersToRange) $photos.cleanCert2Text
         } else {
-          try { $wb.Names.Item("필증날짜2").RefersToRange.Value2 = "" } catch {}
+          try { SetVal ($wb.Names.Item("필증날짜2").RefersToRange) "" } catch {}
         }
         if ($photos.sludgePhoto2Text) {
-          $wb.Names.Item("반출날짜2").RefersToRange.Value2 = $photos.sludgePhoto2Text
+          SetVal ($wb.Names.Item("반출날짜2").RefersToRange) $photos.sludgePhoto2Text
         } else {
-          try { $wb.Names.Item("반출날짜2").RefersToRange.Value2 = "" } catch {}
+          try { SetVal ($wb.Names.Item("반출날짜2").RefersToRange) "" } catch {}
         }
         LogMsg "Inserted 슬러지 증빙 사진 및 날짜 라벨"
       } catch { LogMsg "슬러지 증빙 error: $($_.Exception.Message)" }
@@ -900,9 +936,9 @@ try {
     if ($wsLog) {
       # 제목
       try {
-        $wb.Names.Item("월간일지제목").RefersToRange.Value = "죽암(부산)휴게소 $($data.year)년 $($data.month)월 운영일지"
+        SetVal ($wb.Names.Item("월간일지제목").RefersToRange) "죽암(부산)휴게소 $($data.year)년 $($data.month)월 운영일지"
       } catch {
-        $wsLog.Range("A2").Value = "죽암(부산)휴게소 $($data.year)년 $($data.month)월 운영일지"
+        SetVal ($wsLog.Range("A2")) "죽암(부산)휴게소 $($data.year)년 $($data.month)월 운영일지"
       }
 
       # 정의된 범위 가져오기
@@ -923,37 +959,37 @@ try {
           $rowItem = $dailyList[$idx]
           # 날짜 기입 (일자 번호 또는 엑셀 날짜 시리얼)
           $oaDate = [DateTime]::Parse($rowItem.date).ToOADate()
-          $rngDates.Cells.Item($i, 1).Value2 = $oaDate
-          $rngIn.Cells.Item($i, 1).Value2     = [double]$rowItem.유입
-          $rngOut.Cells.Item($i, 1).Value2    = [double]$rowItem.방류
-          $rngSludge.Cells.Item($i, 1).Value2 = [double]$rowItem.슬러지
-          $rngGlu.Cells.Item($i, 1).Value2    = [double]$rowItem.포도당
-          $rngSoda.Cells.Item($i, 1).Value2   = [double]$rowItem.중탄산
-          $rngPac.Cells.Item($i, 1).Value2    = [double]$rowItem.응집제
+          SetVal ($rngDates.Cells.Item($i, 1)) $oaDate
+          SetVal ($rngIn.Cells.Item($i, 1))     (ToDoubleSafe $rowItem.유입)
+          SetVal ($rngOut.Cells.Item($i, 1))    (ToDoubleSafe $rowItem.방류)
+          SetVal ($rngSludge.Cells.Item($i, 1)) (ToDoubleSafe $rowItem.슬러지)
+          SetVal ($rngGlu.Cells.Item($i, 1))    (ToDoubleSafe $rowItem.포도당)
+          SetVal ($rngSoda.Cells.Item($i, 1))   (ToDoubleSafe $rowItem.중탄산)
+          SetVal ($rngPac.Cells.Item($i, 1))    (ToDoubleSafe $rowItem.응집제)
         } else {
           # 당월 말일 초과 행은 공란 처리
-          $rngDates.Cells.Item($i, 1).Value2 = ""
-          $rngIn.Cells.Item($i, 1).Value2     = ""
-          $rngOut.Cells.Item($i, 1).Value2    = ""
-          $rngSludge.Cells.Item($i, 1).Value2 = ""
-          $rngGlu.Cells.Item($i, 1).Value2    = ""
-          $rngSoda.Cells.Item($i, 1).Value2   = ""
-          $rngPac.Cells.Item($i, 1).Value2    = ""
+          SetVal ($rngDates.Cells.Item($i, 1)) ""
+          SetVal ($rngIn.Cells.Item($i, 1))     ""
+          SetVal ($rngOut.Cells.Item($i, 1))    ""
+          SetVal ($rngSludge.Cells.Item($i, 1)) ""
+          SetVal ($rngGlu.Cells.Item($i, 1))    ""
+          SetVal ($rngSoda.Cells.Item($i, 1))   ""
+          SetVal ($rngPac.Cells.Item($i, 1))    ""
         }
       }
 
       # 약품 이월량 및 입고량 주입 (사용량과 재고량은 엑셀 수식 자동 계산)
-      $wsLog.Range("D39").Value2 = [double]$med.glucoseCarryover # 질소제거제(L) 이월
-      $wsLog.Range("E39").Value2 = [double]$med.glucoseInbound   # 질소제거제(L) 입고
-      $wsLog.Range("D40").Value2 = [double]$med.sodaCarryover    # 중탄산나트륨(kg) 이월
-      $wsLog.Range("E40").Value2 = [double]$med.sodaInbound      # 중탄산나트륨(kg) 입고
-      $wsLog.Range("D41").Value2 = [double]$med.pacCarryover     # 응집제PAC(kg) 이월
-      $wsLog.Range("E41").Value2 = [double]$med.pacInbound       # 응집제PAC(kg) 입고
+      SetVal ($wsLog.Range("D39")) (ToDoubleSafe $med.glucoseCarryover) # 질소제거제(L) 이월
+      SetVal ($wsLog.Range("E39")) (ToDoubleSafe $med.glucoseInbound)   # 질소제거제(L) 입고
+      SetVal ($wsLog.Range("D40")) (ToDoubleSafe $med.sodaCarryover)    # 중탄산나트륨(kg) 이월
+      SetVal ($wsLog.Range("E40")) (ToDoubleSafe $med.sodaInbound)      # 중탄산나트륨(kg) 입고
+      SetVal ($wsLog.Range("D41")) (ToDoubleSafe $med.pacCarryover)     # 응집제PAC(kg) 이월
+      SetVal ($wsLog.Range("E41")) (ToDoubleSafe $med.pacInbound)       # 응집제PAC(kg) 입고
 
       LogMsg "Updated 월간운영일지 daily data & chemicals"
     }
   } catch {
-    LogMsg "Error updating 월간운영일지: $($_.Exception.Message)"
+    LogMsg "Error updating 월간운영일지 (i=$i): $($_.Exception.ToString())"
   }
 
   # -------------------------------------------------------------
@@ -962,8 +998,8 @@ try {
   try {
     $wsSludgeSheet = $wb.Sheets.Item("슬러지반출대장")
     if ($wsSludgeSheet) {
-      $wsSludgeSheet.Range("A1").Value2 = "$($data.year)년 $($data.month)월 슬러지반출 관리대장"
-      $wsSludgeSheet.Range("A2").Value2 = "죽암(부산)휴게소"
+      SetVal ($wsSludgeSheet.Range("A1")) "$($data.year)년 $($data.month)월 슬러지반출 관리대장"
+      SetVal ($wsSludgeSheet.Range("A2")) "죽암(부산)휴게소"
 
       # 슬러지 이벤트 맵 (일자별)
       $eventsMap = @{}
@@ -977,32 +1013,32 @@ try {
         $dKey = "$d"
         if ($d -le $lastDay) {
           $curDate = (Get-Date -Year $data.year -Month $data.month -Day $d)
-          $wsSludgeSheet.Cells.Item($rowNum, 1).Value2 = [int]$d
-          $wsSludgeSheet.Cells.Item($rowNum, 2).Value2 = $curDate.ToOADate()
+          SetVal ($wsSludgeSheet.Cells.Item($rowNum, 1)) ([int]$d)
+          SetVal ($wsSludgeSheet.Cells.Item($rowNum, 2)) ($curDate.ToOADate())
 
           if ($eventsMap.ContainsKey($dKey)) {
             $ev = $eventsMap[$dKey]
-            $wsSludgeSheet.Cells.Item($rowNum, 3).Value2 = "국민환경"
-            $wsSludgeSheet.Cells.Item($rowNum, 4).Value2 = "08:30"
-            $wsSludgeSheet.Cells.Item($rowNum, 5).Value2 = [double]$ev.weight
+            SetVal ($wsSludgeSheet.Cells.Item($rowNum, 3)) "국민환경"
+            SetVal ($wsSludgeSheet.Cells.Item($rowNum, 4)) "08:30"
+            SetVal ($wsSludgeSheet.Cells.Item($rowNum, 5)) (ToDoubleSafe $ev.weight)
           } else {
-            $wsSludgeSheet.Cells.Item($rowNum, 3).Value2 = ""
-            $wsSludgeSheet.Cells.Item($rowNum, 4).Value2 = ""
-            $wsSludgeSheet.Cells.Item($rowNum, 5).Value2 = ""
+            SetVal ($wsSludgeSheet.Cells.Item($rowNum, 3)) ""
+            SetVal ($wsSludgeSheet.Cells.Item($rowNum, 4)) ""
+            SetVal ($wsSludgeSheet.Cells.Item($rowNum, 5)) ""
           }
         } else {
           # 말일 이후 행 비우기
-          $wsSludgeSheet.Cells.Item($rowNum, 1).Value2 = ""
-          $wsSludgeSheet.Cells.Item($rowNum, 2).Value2 = ""
-          $wsSludgeSheet.Cells.Item($rowNum, 3).Value2 = ""
-          $wsSludgeSheet.Cells.Item($rowNum, 4).Value2 = ""
-          $wsSludgeSheet.Cells.Item($rowNum, 5).Value2 = ""
+          SetVal ($wsSludgeSheet.Cells.Item($rowNum, 1)) ""
+          SetVal ($wsSludgeSheet.Cells.Item($rowNum, 2)) ""
+          SetVal ($wsSludgeSheet.Cells.Item($rowNum, 3)) ""
+          SetVal ($wsSludgeSheet.Cells.Item($rowNum, 4)) ""
+          SetVal ($wsSludgeSheet.Cells.Item($rowNum, 5)) ""
         }
       }
       LogMsg "Updated 슬러지반출대장 sheet successfully"
     }
   } catch {
-    LogMsg "Error updating 슬러지반출대장: $($_.Exception.Message)"
+    LogMsg "Error updating 슬러지반출대장 (d=$d): $($_.Exception.ToString())"
   }
 
   LogMsg "3. Saving workbook..."
@@ -1045,7 +1081,7 @@ try {
         }
 
         try {
-          fs.copyFileSync(tempWorkingPath, finalReportPath);
+          safeCopyOrOverwriteWorkbook(tempWorkingPath, finalReportPath);
           try { if (fs.existsSync(tempWorkingPath)) fs.unlinkSync(tempWorkingPath); } catch (_) {}
 
           console.log(`[jukamSettlementService] 죽암(부산) 정산서 엑셀 파일 생성 완료: ${finalReportPath}`);
@@ -1377,6 +1413,19 @@ function LogMsg($m) {
   Write-Host $m
 }
 
+# PowerShell 5.1 DLR CallSite 캐시 버그(InvalidCastException) 우회용 COM 프로퍼티 설정 함수
+function SetVal($rangeObj, $val) {
+  if ($null -eq $rangeObj) { return }
+  [void]$rangeObj.GetType().InvokeMember("Value2", [System.Reflection.BindingFlags]::SetProperty, $null, $rangeObj, @($val))
+}
+
+function ToDoubleSafe($v) {
+  if ($null -eq $v -or "$v" -eq "") { return 0.0 }
+  $d = 0.0
+  if ([double]::TryParse("$v", [ref]$d)) { return $d }
+  return 0.0
+}
+
 LogMsg "1. Starting Excel COM for Jukam Seoul..."
 $excel = New-Object -ComObject Excel.Application
 try {
@@ -1409,7 +1458,7 @@ try {
   try {
     $rngTitle = $wb.Names.Item("정산제목월").RefersToRange
     if ($rngTitle) {
-      $rngTitle.Value2 = "[$($data.month)월] 휴게소 오수처리비 정산 내역"
+      SetVal $rngTitle "[$($data.month)월] 휴게소 오수처리비 정산 내역"
       LogMsg "Updated 정산제목월"
     }
   } catch {
@@ -1424,7 +1473,7 @@ try {
     if ($wsProof) {
       # 운영보고서 타이틀
       try {
-        $wb.Names.Item("운영보고서월").RefersToRange.Value2 = "$($data.year)년 휴게소 오수처리시설 운영일지($($data.month)월) 죽암(서울)"
+        SetVal ($wb.Names.Item("운영보고서월").RefersToRange) "$($data.year)년 휴게소 오수처리시설 운영일지($($data.month)월) 죽암(서울)"
       } catch { LogMsg "운영보고서월 error: $($_.Exception.Message)" }
 
       # 일별 데이터 바인딩
@@ -1444,29 +1493,29 @@ try {
         if ($idx -lt $dailyList.Count) {
           $rowItem = $dailyList[$idx]
           $oaDate = [DateTime]::Parse($rowItem.date).ToOADate()
-          $rngDates.Cells.Item($i, 1).Value2 = $oaDate
-          $rngIn.Cells.Item($i, 1).Value2     = [double]$rowItem.유입
-          $rngOut.Cells.Item($i, 1).Value2    = [double]$rowItem.방류
-          $rngSludge.Cells.Item($i, 1).Value2 = [double]$rowItem.슬러지
-          $rngGlu.Cells.Item($i, 1).Value2    = [double]$rowItem.포도당
-          $rngSoda.Cells.Item($i, 1).Value2   = [double]$rowItem.중탄산
-          $rngPac.Cells.Item($i, 1).Value2    = [double]$rowItem.응집제
+          SetVal ($rngDates.Cells.Item($i, 1)) $oaDate
+          SetVal ($rngIn.Cells.Item($i, 1))     (ToDoubleSafe $rowItem.유입)
+          SetVal ($rngOut.Cells.Item($i, 1))    (ToDoubleSafe $rowItem.방류)
+          SetVal ($rngSludge.Cells.Item($i, 1)) (ToDoubleSafe $rowItem.슬러지)
+          SetVal ($rngGlu.Cells.Item($i, 1))    (ToDoubleSafe $rowItem.포도당)
+          SetVal ($rngSoda.Cells.Item($i, 1))   (ToDoubleSafe $rowItem.중탄산)
+          SetVal ($rngPac.Cells.Item($i, 1))    (ToDoubleSafe $rowItem.응집제)
         } else {
-          $rngDates.Cells.Item($i, 1).Value2 = ""
-          $rngIn.Cells.Item($i, 1).Value2     = ""
-          $rngOut.Cells.Item($i, 1).Value2    = ""
-          $rngSludge.Cells.Item($i, 1).Value2 = ""
-          $rngGlu.Cells.Item($i, 1).Value2    = ""
-          $rngSoda.Cells.Item($i, 1).Value2   = ""
-          $rngPac.Cells.Item($i, 1).Value2    = ""
+          SetVal ($rngDates.Cells.Item($i, 1)) ""
+          SetVal ($rngIn.Cells.Item($i, 1))     ""
+          SetVal ($rngOut.Cells.Item($i, 1))    ""
+          SetVal ($rngSludge.Cells.Item($i, 1)) ""
+          SetVal ($rngGlu.Cells.Item($i, 1))    ""
+          SetVal ($rngSoda.Cells.Item($i, 1))   ""
+          SetVal ($rngPac.Cells.Item($i, 1))    ""
         }
       }
 
       # 약품 사용량 합계 바인딩
       try {
-        $wb.Names.Item("포도당사용").RefersToRange.Value2 = [double]$med.glucoseUsage
-        $wb.Names.Item("중탄산사용").RefersToRange.Value2 = [double]$med.sodaUsage
-        $wb.Names.Item("팩사용").RefersToRange.Value2     = [double]$med.pacUsage
+        SetVal ($wb.Names.Item("포도당사용").RefersToRange) (ToDoubleSafe $med.glucoseUsage)
+        SetVal ($wb.Names.Item("중탄산사용").RefersToRange) (ToDoubleSafe $med.sodaUsage)
+        SetVal ($wb.Names.Item("팩사용").RefersToRange)     (ToDoubleSafe $med.pacUsage)
       } catch { LogMsg "약품사용량 error: $($_.Exception.Message)" }
 
       # 이미지 삽입 헬퍼 함수 (병합 셀 MergeArea 기준 정밀 중앙 정렬)
@@ -1642,7 +1691,7 @@ try {
     $wsSludgeSheet = $wb.Sheets.Item(3)
     if ($wsSludgeSheet) {
       try {
-        $wb.Names.Item("슬러지월").RefersToRange.Value2 = "$($data.year)년 $($data.month)월 슬러지반출 관리대장"
+        SetVal ($wb.Names.Item("슬러지월").RefersToRange) "$($data.year)년 $($data.month)월 슬러지반출 관리대장"
       } catch { LogMsg "슬러지월 error: $($_.Exception.Message)" }
 
       $rngSludgeDates = $wb.Names.Item("슬러지날짜").RefersToRange
@@ -1661,23 +1710,23 @@ try {
         $dKey = "$d"
         if ($d -le $lastDay) {
           $curDate = (Get-Date -Year $data.year -Month $data.month -Day $d)
-          $rngSludgeDates.Cells.Item($d, 1).Value2 = $curDate.ToOADate()
+          SetVal ($rngSludgeDates.Cells.Item($d, 1)) ($curDate.ToOADate())
 
           if ($eventsMap.ContainsKey($dKey)) {
             $ev = $eventsMap[$dKey]
-            $rngSludgeVends.Cells.Item($d, 1).Value2 = "국민환경"
-            $rngSludgeTimes.Cells.Item($d, 1).Value2 = "08:30"
-            $rngSludgeAmts.Cells.Item($d, 1).Value2  = [double]$ev.weight
+            SetVal ($rngSludgeVends.Cells.Item($d, 1)) "국민환경"
+            SetVal ($rngSludgeTimes.Cells.Item($d, 1)) "08:30"
+            SetVal ($rngSludgeAmts.Cells.Item($d, 1))  (ToDoubleSafe $ev.weight)
           } else {
-            $rngSludgeVends.Cells.Item($d, 1).Value2 = ""
-            $rngSludgeTimes.Cells.Item($d, 1).Value2 = ""
-            $rngSludgeAmts.Cells.Item($d, 1).Value2  = ""
+            SetVal ($rngSludgeVends.Cells.Item($d, 1)) ""
+            SetVal ($rngSludgeTimes.Cells.Item($d, 1)) ""
+            SetVal ($rngSludgeAmts.Cells.Item($d, 1))  ""
           }
         } else {
-          $rngSludgeDates.Cells.Item($d, 1).Value2 = ""
-          $rngSludgeVends.Cells.Item($d, 1).Value2 = ""
-          $rngSludgeTimes.Cells.Item($d, 1).Value2 = ""
-          $rngSludgeAmts.Cells.Item($d, 1).Value2  = ""
+          SetVal ($rngSludgeDates.Cells.Item($d, 1)) ""
+          SetVal ($rngSludgeVends.Cells.Item($d, 1)) ""
+          SetVal ($rngSludgeTimes.Cells.Item($d, 1)) ""
+          SetVal ($rngSludgeAmts.Cells.Item($d, 1))  ""
         }
       }
       LogMsg "Updated 슬러지반출관리대장 sheet successfully"
@@ -1726,7 +1775,7 @@ try {
         }
 
         try {
-          fs.copyFileSync(tempWorkingPath, finalReportPath);
+          safeCopyOrOverwriteWorkbook(tempWorkingPath, finalReportPath);
           try { if (fs.existsSync(tempWorkingPath)) fs.unlinkSync(tempWorkingPath); } catch (_) {}
 
           console.log(`[jukamSettlementService] 죽암(서울) 정산서 엑셀 파일 생성 완료: ${finalReportPath}`);

@@ -13,11 +13,23 @@ export function HongcheonHwpModal({ isOpen, onClose, year, month, onGenerate, is
   const [loading, setLoading] = useState(false);
   const [uploadingSlot, setUploadingSlot] = useState(null);
   const [dragOverSlot, setDragOverSlot] = useState(null);
+  const [localPreviews, setLocalPreviews] = useState({ cleanCert: null, sludgePhoto: null });
 
   const fileInputRefs = {
     cleanCert: useRef(null),
     sludgePhoto: useRef(null),
   };
+
+  // 모달 닫힐 때나 언마운트 시 로컬 blob URL 정리
+  useEffect(() => {
+    return () => {
+      Object.values(localPreviews).forEach((url) => {
+        if (url && String(url).startsWith('blob:')) {
+          try { URL.revokeObjectURL(url); } catch (_) {}
+        }
+      });
+    };
+  }, [localPreviews]);
 
   // 모달 오픈 시 또는 연월 변경 시 증빙 상태 조회
   const fetchStatus = async () => {
@@ -53,7 +65,7 @@ export function HongcheonHwpModal({ isOpen, onClose, year, month, onGenerate, is
       bgLight: '#f0f9ff',
       borderColor: '#bae6fd',
       currentFile: evidenceStatus?.cleanCert,
-      previewUrl: evidenceStatus?.cleanCertPreview ? `${getApiBase()}${evidenceStatus.cleanCertPreview}` : null,
+      previewUrl: localPreviews.cleanCert || (evidenceStatus?.cleanCertPreview ? `${getApiBase()}${evidenceStatus.cleanCertPreview}` : null),
     },
     {
       key: 'sludgePhoto',
@@ -64,7 +76,7 @@ export function HongcheonHwpModal({ isOpen, onClose, year, month, onGenerate, is
       bgLight: '#ecfdf5',
       borderColor: '#a7f3d0',
       currentFile: evidenceStatus?.sludgePhoto,
-      previewUrl: evidenceStatus?.sludgePhotoPreview ? `${getApiBase()}${evidenceStatus.sludgePhotoPreview}` : null,
+      previewUrl: localPreviews.sludgePhoto || (evidenceStatus?.sludgePhotoPreview ? `${getApiBase()}${evidenceStatus.sludgePhotoPreview}` : null),
     },
   ];
 
@@ -75,6 +87,21 @@ export function HongcheonHwpModal({ isOpen, onClose, year, month, onGenerate, is
       alert('이미지 파일(JPG, PNG 등)만 등록 가능합니다.');
       return;
     }
+
+    // 사용자가 파일을 선택하는 즉시 0.01초 만에 썸네일 노출
+    const blobUrl = URL.createObjectURL(file);
+    setLocalPreviews((prev) => {
+      if (prev[slotKey] && String(prev[slotKey]).startsWith('blob:')) {
+        try { URL.revokeObjectURL(prev[slotKey]); } catch (_) {}
+      }
+      return { ...prev, [slotKey]: blobUrl };
+    });
+
+    setEvidenceStatus((prev) => ({
+      ...prev,
+      [slotKey]: file.name,
+      [`${slotKey}Preview`]: blobUrl,
+    }));
 
     setUploadingSlot(slotKey);
     try {
@@ -285,6 +312,7 @@ export function HongcheonHwpModal({ isOpen, onClose, year, month, onGenerate, is
                         <div style={{ flex: 1, width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden' }}>
                           {slot.previewUrl ? (
                             <img
+                              key={slot.previewUrl}
                               src={slot.previewUrl}
                               alt={slot.title}
                               style={{ maxWidth: '100%', maxHeight: '105px', objectFit: 'contain', borderRadius: '4px' }}
@@ -350,31 +378,95 @@ export function HongcheonHwpModal({ isOpen, onClose, year, month, onGenerate, is
           </div>
 
 
-          {/* 추가 감지 증빙 요약 리스트 */}
+          {/* 추가 감지 증빙 요약 박스 (Full-width 2개 섹션) */}
           <div style={{
-            background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '10px',
-            padding: '14px 16px', fontSize: '12.5px', color: '#334155'
+            background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '12px',
+            padding: '16px', display: 'flex', flexDirection: 'column', gap: '12px', fontSize: '12.5px', color: '#334155'
           }}>
-            <div style={{ fontWeight: 700, color: '#0f172a', marginBottom: '8px' }}>
-              📌 기타 자동 매칭 증빙 현황
+            <div style={{ fontWeight: 700, fontSize: '13.5px', color: '#0f172a', display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <span>📌</span> 기타 자동 매칭 증빙 현황
             </div>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
-              <div>
-                • <strong>계산서 (162×100mm):</strong>{' '}
-                {evidenceStatus?.invoice ? (
-                  <span style={{ color: '#16a34a', fontWeight: 600 }}>감지됨 ({evidenceStatus.invoice.split(/[\\/]/).pop()})</span>
-                ) : (
-                  <span style={{ color: '#dc2626', fontWeight: 600 }}>미발견</span>
-                )}
+
+            {/* 1. 계산서 자동 매칭 현황 (6종) */}
+            <div style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '8px', padding: '12px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
+                <span style={{ fontWeight: 700, color: '#1e293b' }}>
+                  🧾 세금계산서 자동 매칭 현황 (6종)
+                </span>
+                <span style={{ fontSize: '11px', color: '#64748b' }}>
+                  삽입 규격: 162 × 100 mm
+                </span>
               </div>
-              <div>
-                • <strong>성적서 4장 (각 54×64mm):</strong>{' '}
-                {evidenceStatus?.certs?.length > 0 ? (
-                  <span style={{ color: '#16a34a', fontWeight: 600 }}>{evidenceStatus.certs.length}장 감지됨</span>
-                ) : (
-                  <span style={{ color: '#dc2626', fontWeight: 600 }}>미발견</span>
-                )}
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '8px' }}>
+                {[
+                  { label: '1. 매출(용역비)', file: evidenceStatus?.invoiceMap?.salesService },
+                  { label: '2. 매출(슬러지)', file: evidenceStatus?.invoiceMap?.salesSludge },
+                  { label: '3. 매입(약품비)', file: evidenceStatus?.invoiceMap?.medicine },
+                  { label: '4. 매입(수질분석)', file: evidenceStatus?.invoiceMap?.test },
+                  { label: '5. 매입(수질키트)', file: evidenceStatus?.invoiceMap?.kit },
+                  { label: '6. 매입(슬러지처리)', file: evidenceStatus?.invoiceMap?.sludge },
+                ].map((inv, idx) => {
+                  const fn = inv.file ? inv.file.split(/[\\/]/).pop() : null;
+                  return (
+                    <div key={idx} style={{
+                      background: fn ? '#f0fdf4' : '#f8fafc',
+                      border: `1px solid ${fn ? '#bbf7d0' : '#e2e8f0'}`,
+                      borderRadius: '6px', padding: '6px 8px',
+                      display: 'flex', flexDirection: 'column', gap: '2px', minWidth: 0
+                    }}>
+                      <span style={{ fontSize: '11px', fontWeight: 600, color: fn ? '#15803d' : '#64748b' }}>
+                        {inv.label}
+                      </span>
+                      <span
+                        style={{
+                          fontSize: '11.5px',
+                          color: fn ? '#0f172a' : '#94a3b8',
+                          fontWeight: fn ? 500 : 400,
+                          whiteSpace: 'nowrap',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis'
+                        }}
+                        title={fn || '미감지'}
+                      >
+                        {fn ? `✓ ${fn}` : '미감지'}
+                      </span>
+                    </div>
+                  );
+                })}
               </div>
+            </div>
+
+            {/* 2. 수질 성적서 자동 매칭 현황 (최대 4장) */}
+            <div style={{ background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '8px', padding: '12px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
+                <span style={{ fontWeight: 700, color: '#1e293b' }}>
+                  🔬 수질검사 성적서 ({evidenceStatus?.certs?.length || 0}장 감지됨)
+                </span>
+                <span style={{ fontSize: '11px', color: '#64748b' }}>
+                  삽입 규격: 각 54 × 64 mm (최대 4장)
+                </span>
+              </div>
+              {evidenceStatus?.certs?.length > 0 ? (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                  {evidenceStatus.certs.map((certPath, idx) => {
+                    const cName = certPath.split(/[\\/]/).pop();
+                    return (
+                      <div key={idx} style={{
+                        background: '#f0f9ff', border: '1px solid #bae6fd',
+                        borderRadius: '6px', padding: '4px 10px',
+                        fontSize: '11.5px', color: '#0369a1', fontWeight: 500,
+                        display: 'inline-flex', alignItems: 'center', gap: '4px'
+                      }}>
+                        <span>📑 {cName}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <span style={{ fontSize: '12px', color: '#dc2626', fontWeight: 500 }}>
+                  ⚠️ 감지된 수질 성적서가 없습니다.
+                </span>
+              )}
             </div>
           </div>
 

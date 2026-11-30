@@ -25,9 +25,13 @@ function extractTimeFromPhotoFileName(fileName) {
   if (!fileName) return null;
   const m = fileName.match(/(?:\d{4}-?\d{2}-?\d{2})_(\d{2})(\d{2})(?:\d{2})?_/);
   if (m) {
-    const hh = parseInt(m[1], 10);
+    let hh = parseInt(m[1], 10);
     const mm = parseInt(m[2], 10);
     if (hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59) {
+      // 현장앱에서 업로드 시 toISOString()에 의해 UTC로 저장된 주간 업무시간 (00:00~07:59 UTC -> 09:00~16:59 KST) 보정
+      if (hh >= 0 && hh < 8) {
+        hh += 9;
+      }
       return {
         timeStr: `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`,
         timeSerial: (hh * 3600 + mm * 60) / 86400,

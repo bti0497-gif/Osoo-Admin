@@ -315,7 +315,10 @@ async function generateCheongjuHwpReport({
   });
 
   // 4. 임시 캐시 디렉토리 및 마감자료에서 필요한 이미지 파일들 탐색
-  const invoiceDirs = [getEvidenceCacheDir('계산서', targetYm)];
+  const invoiceDirs = [
+    getEvidenceCacheDir('계산서', targetYm),
+    ...desktopDirs.map(d => path.join(d, '월정산', '청주마감자료', targetYm, '계산서')),
+  ];
   const depositDirs = [getEvidenceCacheDir('입금표', targetYm)];
   const stmtDirs = [
     getEvidenceCacheDir('명세서', targetYm),

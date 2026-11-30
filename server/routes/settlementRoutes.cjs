@@ -5,12 +5,14 @@ const os = require('os');
 const multer = require('multer');
 const JSZip = require('jszip');
 const {
+  drive,
   isDriveConfigured,
   getDriveRootFolderId,
   getOrCreateFolder,
   getOrCreateFolderPath,
   uploadBufferToFolder,
   listFilesFolder,
+  findAllFilesInFolder,
   downloadDriveFileBuffer,
   getSingleSettlementRootFolder,
   findFolderInParent,
@@ -410,6 +412,20 @@ module.exports = function createSettlementRoutes(db, BASE_DIR, appDataPath) {
         const buf = Buffer.from(match[1], 'base64');
         fs.writeFileSync(path.join(cacheDir, fileName), buf);
 
+        // 청주휴게소 계산서 예외 보관: 바탕화면 월정산/청주마감자료/{targetYm}/계산서에도 자동 저장
+        if (documentType === 'invoice' && fileName.includes('청주')) {
+          try {
+            const desktopDirs = getDesktopDirectories();
+            if (desktopDirs.length > 0) {
+              const cheongjuInvoiceDir = path.join(desktopDirs[0], '월정산', '청주마감자료', targetYm, '계산서');
+              fs.mkdirSync(cheongjuInvoiceDir, { recursive: true });
+              fs.writeFileSync(path.join(cheongjuInvoiceDir, fileName), buf);
+            }
+          } catch (cjErr) {
+            console.warn('[settlementRoutes] 청주 계산서 로컬 복사 실패:', cjErr.message);
+          }
+        }
+
         savedFiles.push(fileName);
         driveEntries.push({ fileName, buffer: buf });
       });
@@ -604,8 +620,14 @@ module.exports = function createSettlementRoutes(db, BASE_DIR, appDataPath) {
         return res.status(400).json({ success: false, error: '유효하지 않은 명세서 미리보기 요청입니다.' });
       }
 
+      res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+      res.set('Pragma', 'no-cache');
+      res.set('Expires', '0');
+
       const file = findCheongjuStatementFile(getCheongjuStatementsDir(targetYm), targetYm, vendorTokens);
-      if (file) return res.sendFile(file);
+      if (file) {
+        return res.sendFile(file, { etag: false, lastModified: false });
+      }
 
       return res.status(404).json({ success: false, error: '명세서 이미지를 찾을 수 없습니다.' });
     } catch (err) {
@@ -623,10 +645,43 @@ module.exports = function createSettlementRoutes(db, BASE_DIR, appDataPath) {
         chemical: '에이치디이앤씨',
       };
       const label = labels[type];
+      const keywordByType = {
+        waterQuality: ['대신', '대신환경기술'],
+        kit: ['케이엠', '케이엠에스'],
+        chemical: ['에이치디이앤씨', '에이치디이엔씨', '에이치디', '에이치', '영일과학상사', '영일'],
+      };
+      const vendorTokens = keywordByType[type];
       const targetYm = normalizeTargetYm(req.body?.targetYm);
       const extension = path.extname(req.file?.originalname || '').toLowerCase();
-      if (!label || !targetYm || !req.file || !['.jpg', '.jpeg', '.png'].includes(extension)) {
+      if (!label || !targetYm || !req.file || !['.jpg', '.jpeg', '.png'].includes(extension) || !vendorTokens) {
         return res.status(400).json({ success: false, error: '유효하지 않은 명세서 저장 요청입니다.' });
+      }
+
+      // 새 파일 저장 전 기존 해당 거래처 명세서 파일 먼저 삭제
+      const candidateDirs = getCheongjuStatementsCandidateDirs(targetYm);
+      for (const dir of candidateDirs) {
+        if (!dir || !fs.existsSync(dir)) continue;
+        try {
+          const files = fs.readdirSync(dir);
+          for (const file of files) {
+            if (!/\.(jpg|jpeg|png)$/i.test(file)) continue;
+            const lower = file.toLowerCase();
+            const matches = vendorTokens.some((token) => {
+              const tokenLower = String(token).toLowerCase();
+              return (
+                file.startsWith(`명세서_${targetYm}_청주휴게소(서울방향) ${token}`) ||
+                (file.includes(`명세서_${targetYm}`) && lower.includes(tokenLower)) ||
+                (file.includes('명세서') && lower.includes(tokenLower))
+              );
+            });
+            if (matches) {
+              try {
+                fs.unlinkSync(path.join(dir, file));
+                console.log(`[settlementRoutes] 청주 명세서 기존 파일 삭제: ${path.join(dir, file)}`);
+              } catch (_) {}
+            }
+          }
+        } catch (_) {}
       }
 
       const targetDir = getCheongjuStatementsDir(targetYm);
@@ -666,10 +721,95 @@ module.exports = function createSettlementRoutes(db, BASE_DIR, appDataPath) {
       return res.json({
         success: true,
         fileName,
-        previewUrl: `/api/settlement/cheongju-statements-preview?targetYm=${targetYm}&type=${type}`,
+        previewUrl: `/api/settlement/cheongju-statements-preview?targetYm=${targetYm}&type=${type}&t=${Date.now()}`,
       });
     } catch (err) {
       console.error('[settlementRoutes] 청주 명세서 저장 오류:', err);
+      return res.status(500).json({ success: false, error: err.message });
+    }
+  });
+
+  router.delete('/cheongju-statements/:type', async (req, res) => {
+    try {
+      const type = String(req.params.type || '');
+      const keywordByType = {
+        waterQuality: ['대신', '대신환경기술'],
+        kit: ['케이엠', '케이엠에스'],
+        chemical: ['에이치디이앤씨', '에이치디이엔씨', '에이치디', '에이치', '영일과학상사', '영일'],
+      };
+      const vendorTokens = keywordByType[type];
+      const targetYm = normalizeTargetYm(req.query.targetYm || req.body?.targetYm);
+      if (!vendorTokens || !targetYm) {
+        return res.status(400).json({ success: false, error: '유효하지 않은 명세서 삭제 요청입니다.' });
+      }
+
+      let deletedLocalCount = 0;
+      const candidateDirs = getCheongjuStatementsCandidateDirs(targetYm);
+      for (const dir of candidateDirs) {
+        if (!dir || !fs.existsSync(dir)) continue;
+        try {
+          const files = fs.readdirSync(dir);
+          for (const file of files) {
+            if (!/\.(jpg|jpeg|png)$/i.test(file)) continue;
+            const lower = file.toLowerCase();
+            const matches = vendorTokens.some((token) => {
+              const tokenLower = String(token).toLowerCase();
+              return (
+                file.startsWith(`명세서_${targetYm}_청주휴게소(서울방향) ${token}`) ||
+                (file.includes(`명세서_${targetYm}`) && lower.includes(tokenLower)) ||
+                (file.includes('명세서') && lower.includes(tokenLower))
+              );
+            });
+            if (matches) {
+              try {
+                fs.unlinkSync(path.join(dir, file));
+                deletedLocalCount += 1;
+                console.log(`[settlementRoutes] 청주 명세서 로컬 삭제: ${path.join(dir, file)}`);
+              } catch (delErr) {
+                console.warn('[settlementRoutes] 청주 명세서 로컬 삭제 실패:', delErr.message);
+              }
+            }
+          }
+        } catch (_) {}
+      }
+
+      // Google Drive 월정산/{targetYm} 폴더에서도 삭제
+      if (isDriveConfigured()) {
+        try {
+          const monthlyRoot = await getSingleSettlementRootFolder();
+          if (monthlyRoot?.id) {
+            const monthFolder = await findFolderInParent(monthlyRoot.id, targetYm);
+            if (monthFolder?.id) {
+              const driveFiles = await findAllFilesInFolder(monthFolder.id);
+              for (const df of driveFiles) {
+                const lower = df.name.toLowerCase();
+                const matches = vendorTokens.some((token) => {
+                  const tokenLower = String(token).toLowerCase();
+                  return (
+                    df.name.startsWith(`명세서_${targetYm}_청주휴게소(서울방향) ${token}`) ||
+                    (df.name.includes(`명세서_${targetYm}`) && lower.includes(tokenLower)) ||
+                    (df.name.includes('명세서') && lower.includes(tokenLower))
+                  );
+                });
+                if (matches) {
+                  try {
+                    await drive.files.delete({ fileId: df.id, supportsAllDrives: true });
+                    console.log(`[settlementRoutes] 청주 명세서 Drive 삭제 완료: ${df.name} (${df.id})`);
+                  } catch (dErr) {
+                    console.warn('[settlementRoutes] 청주 명세서 Drive 삭제 경고:', dErr.message);
+                  }
+                }
+              }
+            }
+          }
+        } catch (driveErr) {
+          console.warn('[settlementRoutes] 청주 명세서 Drive 삭제 오류:', driveErr.message);
+        }
+      }
+
+      return res.json({ success: true, deletedLocalCount });
+    } catch (err) {
+      console.error('[settlementRoutes] 청주 명세서 삭제 오류:', err);
       return res.status(500).json({ success: false, error: err.message });
     }
   });
@@ -682,12 +822,7 @@ module.exports = function createSettlementRoutes(db, BASE_DIR, appDataPath) {
     try {
       const year = parseInt(req.query.year || new Date().getFullYear(), 10);
       const month = parseInt(req.query.month || (new Date().getMonth() + 1), 10);
-      try {
-        await ensureSettlementEvidence({ siteName: '홍천휴게소(양양방향)', year, month });
-      } catch (syncErr) {
-        console.warn('[settlementRoutes] hongcheon/status 동기화 경고:', syncErr.message);
-      }
-      const status = await getHongcheonEvidenceStatus(year, month);
+      const status = await getHongcheonEvidenceStatus(year, month, { skipSync: false });
       
       const cleanCertPreview = status.cleanCert
         ? `/api/settlement/hongcheon/preview?type=cleanCert&year=${year}&month=${month}&t=${Date.now()}`
@@ -710,7 +845,7 @@ module.exports = function createSettlementRoutes(db, BASE_DIR, appDataPath) {
 
   /**
    * GET /api/settlement/hongcheon/preview
-   * 홍천휴게소 증빙 이미지 미리보기 서빙
+   * 홍천휴게소 증빙 이미지 미리보기 서빙 (Drive 동기화 없이 로컬 캐시에서 즉시 응답 및 캐싱 차단)
    */
   router.get('/hongcheon/preview', async (req, res) => {
     try {
@@ -718,14 +853,18 @@ module.exports = function createSettlementRoutes(db, BASE_DIR, appDataPath) {
       const month = parseInt(req.query.month || (new Date().getMonth() + 1), 10);
       const type = String(req.query.type || '');
 
-      const status = await getHongcheonEvidenceStatus(year, month);
+      res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+      res.set('Pragma', 'no-cache');
+      res.set('Expires', '0');
+
+      const status = await getHongcheonEvidenceStatus(year, month, { skipSync: true });
       let targetFile = null;
       if (type === 'cleanCert') targetFile = status.cleanCert;
       else if (type === 'sludgePhoto') targetFile = status.sludgePhoto;
       else if (type === 'invoice') targetFile = status.invoice;
 
       if (targetFile && fs.existsSync(targetFile)) {
-        return res.sendFile(targetFile);
+        return res.sendFile(targetFile, { etag: false, lastModified: false });
       }
       return res.status(404).json({ success: false, error: '이미지를 찾을 수 없습니다.' });
     } catch (err) {
@@ -736,7 +875,7 @@ module.exports = function createSettlementRoutes(db, BASE_DIR, appDataPath) {
 
   /**
    * POST /api/settlement/hongcheon/upload-evidence
-   * 홍천휴게소 청소필증 또는 반출사진 업로드 저장
+   * 홍천휴게소 청소필증 또는 반출사진 업로드 저장 (즉시 로컬 저장 및 skipSync 상태 반환)
    */
   router.post('/hongcheon/upload-evidence', upload.single('file'), async (req, res) => {
     try {
@@ -749,20 +888,25 @@ module.exports = function createSettlementRoutes(db, BASE_DIR, appDataPath) {
       }
 
       const saveRes = saveHongcheonEvidence(year, month, type, req.file.buffer, req.file.originalname);
-      const status = await getHongcheonEvidenceStatus(year, month);
+      const status = await getHongcheonEvidenceStatus(year, month, { skipSync: true });
+
+      const cleanCertPreview = status.cleanCert
+        ? `/api/settlement/hongcheon/preview?type=cleanCert&year=${year}&month=${month}&t=${Date.now()}`
+        : null;
+      const sludgePhotoPreview = status.sludgePhoto
+        ? `/api/settlement/hongcheon/preview?type=sludgePhoto&year=${year}&month=${month}&t=${Date.now()}`
+        : null;
 
       return res.json({
         success: true,
         saveRes,
         status: {
           ...status,
-          cleanCertPreview: status.cleanCert
-            ? `/api/settlement/hongcheon/preview?type=cleanCert&year=${year}&month=${month}&t=${Date.now()}`
-            : null,
-          sludgePhotoPreview: status.sludgePhoto
-            ? `/api/settlement/hongcheon/preview?type=sludgePhoto&year=${year}&month=${month}&t=${Date.now()}`
-            : null,
+          cleanCertPreview,
+          sludgePhotoPreview,
         },
+        cleanCertPreview,
+        sludgePhotoPreview,
       });
     } catch (err) {
       console.error('[settlementRoutes] hongcheon/upload-evidence 오류:', err);
@@ -1549,16 +1693,18 @@ function findCheongjuStatementFile(statementsDir, targetYm, vendor) {
   ];
   const uniqueDirs = [...new Set(candidateDirs)];
   const vendorTokens = Array.isArray(vendor) ? vendor : [vendor];
+  const matchedFiles = [];
+  const seenPaths = new Set();
 
   for (const dir of uniqueDirs) {
     if (!dir || !fs.existsSync(dir)) continue;
     let files = [];
     try { files = fs.readdirSync(dir); } catch (_) { continue; }
 
-    for (const token of vendorTokens) {
-      const fileName = files.find((name) => {
-        if (!/\.(jpg|jpeg|png)$/i.test(name)) return false;
-        const lower = name.toLowerCase();
+    for (const name of files) {
+      if (!/\.(jpg|jpeg|png)$/i.test(name)) continue;
+      const lower = name.toLowerCase();
+      const isMatch = vendorTokens.some((token) => {
         const tokenLower = String(token).toLowerCase();
         return (
           name.startsWith(`명세서_${targetYm}_청주휴게소(서울방향) ${token}`) ||
@@ -1566,10 +1712,22 @@ function findCheongjuStatementFile(statementsDir, targetYm, vendor) {
           (name.includes('명세서') && lower.includes(tokenLower))
         );
       });
-      if (fileName) return path.join(dir, fileName);
+      if (isMatch) {
+        const fullPath = path.join(dir, name);
+        if (!seenPaths.has(fullPath)) {
+          seenPaths.add(fullPath);
+          try {
+            const stat = fs.statSync(fullPath);
+            matchedFiles.push({ fullPath, mtimeMs: stat.mtimeMs });
+          } catch (_) {}
+        }
+      }
     }
   }
-  return null;
+
+  if (matchedFiles.length === 0) return null;
+  matchedFiles.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  return matchedFiles[0].fullPath;
 }
 
 function writeCheongjuPreflightFailureLog(targetYm, stage, error) {

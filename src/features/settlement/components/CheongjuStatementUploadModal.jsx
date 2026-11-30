@@ -23,13 +23,27 @@ export function CheongjuStatementUploadModal({ isOpen, onClose, year, month, onG
   // 모달 오픈 및 년/월 변경 시 로컬 폴더에 이미 저장된 해당 월의 명세서 3종 감지 및 프리필
   React.useEffect(() => {
     if (!isOpen) {
-      setStatements({ waterQuality: null, kit: null, chemical: null });
+      setStatements((prev) => {
+        Object.values(prev).forEach((item) => {
+          if (item?.objectUrl) {
+            try { URL.revokeObjectURL(item.objectUrl); } catch (_) {}
+          }
+        });
+        return { waterQuality: null, kit: null, chemical: null };
+      });
       return;
     }
     let isCancelled = false;
     const fetchExisting = async () => {
       // 새로운 년/월을 조회할 때는 이전 달의 명세서 잔재를 먼저 비움
-      setStatements({ waterQuality: null, kit: null, chemical: null });
+      setStatements((prev) => {
+        Object.values(prev).forEach((item) => {
+          if (item?.objectUrl) {
+            try { URL.revokeObjectURL(item.objectUrl); } catch (_) {}
+          }
+        });
+        return { waterQuality: null, kit: null, chemical: null };
+      });
       try {
         const targetYm = `${year}${String(month).padStart(2, '0')}`;
         const res = await fetch(`${getApiBase()}/api/settlement/cheongju-statements-status?targetYm=${targetYm}`);
@@ -111,6 +125,25 @@ export function CheongjuStatementUploadModal({ isOpen, onClose, year, month, onG
       return;
     }
 
+    const objectUrl = URL.createObjectURL(file);
+
+    // 사용자가 방금 선택한 새 파일의 썸네일을 100% 즉시 표시
+    setStatements((prev) => {
+      if (prev[key]?.objectUrl) {
+        try { URL.revokeObjectURL(prev[key].objectUrl); } catch (_) {}
+      }
+      return {
+        ...prev,
+        [key]: {
+          file,
+          name: file.name,
+          size: file.size,
+          previewUrl: objectUrl,
+          objectUrl,
+        },
+      };
+    });
+
     try {
       const targetYm = `${year}${String(month).padStart(2, '0')}`;
       const formData = new FormData();
@@ -123,13 +156,18 @@ export function CheongjuStatementUploadModal({ isOpen, onClose, year, month, onG
       const result = await response.json();
       if (!response.ok || !result.success) throw new Error(result.error || '명세서 저장에 실패했습니다.');
 
+      const serverPreviewUrl = result.previewUrl
+        ? `${getApiBase()}${result.previewUrl}${result.previewUrl.includes('&t=') ? '' : `&t=${Date.now()}`}`
+        : objectUrl;
+
       setStatements((prev) => ({
         ...prev,
         [key]: {
           file,
           name: result.fileName,
           size: file.size,
-          previewUrl: `${getApiBase()}${result.previewUrl}`,
+          previewUrl: serverPreviewUrl,
+          objectUrl,
         },
       }));
     } catch (err) {
@@ -137,10 +175,24 @@ export function CheongjuStatementUploadModal({ isOpen, onClose, year, month, onG
     }
   };
 
-  const handleRemove = (key) => {
+  const handleRemove = async (key) => {
+    const current = statements[key];
+    if (current?.objectUrl) {
+      try { URL.revokeObjectURL(current.objectUrl); } catch (_) {}
+    }
     setStatements((prev) => ({ ...prev, [key]: null }));
     if (fileInputRefs[key]?.current) {
       fileInputRefs[key].current.value = '';
+    }
+
+    // 서버/로컬 캐시 및 Google Drive의 파일도 실제로 삭제
+    try {
+      const targetYm = `${year}${String(month).padStart(2, '0')}`;
+      await fetch(`${getApiBase()}/api/settlement/cheongju-statements/${key}?targetYm=${targetYm}`, {
+        method: 'DELETE',
+      });
+    } catch (err) {
+      console.warn('[CheongjuStatementUploadModal] 명세서 삭제 요청 경고:', err);
     }
   };
 
@@ -247,6 +299,7 @@ export function CheongjuStatementUploadModal({ isOpen, onClose, year, month, onG
                     <div style={{ position: 'relative', width: '100%', height: '140px', background: '#ffffff', borderRadius: '6px', overflow: 'hidden', border: '1px solid #e2e8f0', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }}>
                       {uploaded.previewUrl ? (
                         <img
+                          key={uploaded.previewUrl}
                           src={uploaded.previewUrl}
                           alt={slot.title}
                           style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
