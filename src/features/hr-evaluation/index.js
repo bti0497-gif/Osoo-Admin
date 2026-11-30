@@ -1,9 +1,12 @@
 export { HrEvaluationView } from './components/HrEvaluationView.jsx';
 export { HrAnnualWorkspace } from './components/HrAnnualWorkspace.jsx';
+export { HrAnnualReportWorkspace } from './components/HrAnnualReportWorkspace.jsx';
 export { HrScoringSettingsModal } from './components/modals/HrScoringSettingsModal.jsx';
 export { HrApologyModal } from './components/modals/HrApologyModal.jsx';
 export { useHrEvaluationViewModel } from './viewmodels/useHrEvaluationViewModel.js';
 export * from './constants/hrEvaluationConstants.js';
 export * from './constants/hrAnnualConstants.js';
 export * from './constants/hrScoringConstants.js';
+export * from './services/hrAnnualService.js';
+export * from './services/hrAnnualExcelExportService.js';
 export { HrEvaluationModel } from './models/HrEvaluationModel.js';

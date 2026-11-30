@@ -367,10 +367,23 @@ module.exports = function createSettlementRoutes(db, BASE_DIR, appDataPath) {
     console.log(`[settlementRoutes] Drive 월정산/${targetYm} 직접 업로드 완료: ${entriesWithBuffers.length}개 파일`);
   }
 
+  const saveMatchedImagesLock = new Map();
+
   router.post('/save-matched-images', async (req, res) => {
+    const targetYm = String(req.body?.targetYm || '').replace(/[^0-9]/g, '');
+    const documentType = req.body?.documentType === 'deposit' ? 'deposit' : 'invoice';
+    const lockKey = `${targetYm}_${documentType}`;
+
+    // 동시 요청에 의한 중복 업로드/충돌 방지 대기
+    let waitCount = 0;
+    while (saveMatchedImagesLock.get(lockKey)) {
+      await new Promise(r => setTimeout(r, 150));
+      waitCount++;
+      if (waitCount > 200) break;
+    }
+    saveMatchedImagesLock.set(lockKey, true);
+
     try {
-      const targetYm = String(req.body?.targetYm || '').replace(/[^0-9]/g, '');
-      const documentType = req.body?.documentType === 'deposit' ? 'deposit' : 'invoice';
       const sourcePdfName = String(req.body?.sourcePdfName || '').trim();
       const entries = Array.isArray(req.body?.entries) ? req.body.entries : [];
       if (!/^\d{6}$/.test(targetYm)) return res.status(400).json({ success: false, error: '대상 연월은 YYYYMM 형식이어야 합니다.' });
@@ -431,6 +444,8 @@ module.exports = function createSettlementRoutes(db, BASE_DIR, appDataPath) {
     } catch (err) {
       console.error('[settlementRoutes] 매칭 이미지 저장 오류:', err);
       return res.status(500).json({ success: false, error: err.message });
+    } finally {
+      saveMatchedImagesLock.delete(lockKey);
     }
   });
 

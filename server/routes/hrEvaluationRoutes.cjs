@@ -18,6 +18,9 @@ const {
   syncHrBatchToBigQuery,
   uploadApologyScanToDrive,
 } = require('../services/hrEvaluationService.cjs');
+const {
+  generateAnnualReportExcel,
+} = require('../services/hrAnnualExcelService.cjs');
 
 // GET /api/hr-evaluation/data
 router.get('/api/hr-evaluation/data', async (req, res) => {
@@ -65,6 +68,18 @@ router.post('/api/hr-evaluation/apology-upload', async (req, res) => {
     return res.json({ ok: true, result });
   } catch (err) {
     console.error('[hrEvaluationRoutes] POST /api/hr-evaluation/apology-upload 실패:', err.message);
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
+
+// POST /api/hr-evaluation/export-annual-excel
+router.post('/api/hr-evaluation/export-annual-excel', async (req, res) => {
+  try {
+    const payload = req.body || {};
+    const result = await generateAnnualReportExcel(payload);
+    return res.json({ ok: true, result });
+  } catch (err) {
+    console.error('[hrEvaluationRoutes] POST /api/hr-evaluation/export-annual-excel 실패:', err.message);
     return res.status(500).json({ ok: false, error: err.message });
   }
 });

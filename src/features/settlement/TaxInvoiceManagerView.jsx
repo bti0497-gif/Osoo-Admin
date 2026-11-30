@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, useCallback } from 'react';
+import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import { FileText, ArrowLeft, Building2, CheckCircle2, Upload, Loader2, Download, RefreshCw } from 'lucide-react';
 import { useSiteMaster } from '../certificate/hooks/useSiteMaster';
 import { usePdfLoader } from '../certificate/pdf-parser/hooks/usePdfLoader';
@@ -16,6 +16,19 @@ export function TaxInvoiceManagerView() {
   const [siteVendorMappingOpen, setSiteVendorMappingOpen] = useState(false);
   const [downloadModalOpen, setDownloadModalOpen] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
+
+  // 저장 중복 클릭 방지 및 실시간 진행률 상태
+  const [isSaving, setIsSaving] = useState(false);
+  const [saveProgress, setSaveProgress] = useState({
+    show: false,
+    step: 1, // 1: 고해상도 크롭 이미지 준비, 2: Google Drive 업로드
+    current: 0,
+    total: 0,
+    percent: 0,
+    fileName: '',
+    message: '',
+  });
+  const savingRef = useRef(false);
 
   // 실제 PDF 파서 로더 훅 연동
   const {
@@ -480,6 +493,9 @@ export function TaxInvoiceManagerView() {
   }, [resetPdfLoader]);
 
   const handleSaveWork = async (singleItem = null) => {
+    // 중복 클릭 및 동시 실행 방지 락
+    if (savingRef.current || isSaving) return;
+
     // React 이벤트 객체 방어: singleItem이 실제 매칭 항목 객체(filename과 pageId 필요)인지 검사
     const isValidSingleItem = singleItem && typeof singleItem === 'object' && !singleItem.nativeEvent && singleItem.pageId && singleItem.filename;
     let itemsToProcess = [];
@@ -515,10 +531,34 @@ export function TaxInvoiceManagerView() {
       return;
     }
 
+    savingRef.current = true;
+    setIsSaving(true);
+    setSaveProgress({
+      show: true,
+      step: 1,
+      current: 0,
+      total: itemsToProcess.length,
+      percent: 0,
+      fileName: itemsToProcess[0]?.filename || '',
+      message: `1단계: 고해상도 이미지 생성 중... (0 / ${itemsToProcess.length})`,
+    });
+
     try {
-      // 저장 시점에 고해상도(scale 2.5) 3mm 크롭 이미지를 실시간 생성하여 100% 잘라내기가 반영되도록 보장
+      // 1단계: 저장 시점에 고해상도(scale 2.5) 3mm 크롭 이미지를 실시간 생성하여 100% 잘라내기가 반영되도록 보장
       const entries = [];
-      for (const item of itemsToProcess) {
+      for (let i = 0; i < itemsToProcess.length; i++) {
+        const item = itemsToProcess[i];
+        const step1Percent = Math.round(((i + 1) / itemsToProcess.length) * 50);
+        setSaveProgress({
+          show: true,
+          step: 1,
+          current: i + 1,
+          total: itemsToProcess.length,
+          percent: step1Percent,
+          fileName: item.filename,
+          message: `1단계: 고해상도 이미지 생성 중... (${i + 1} / ${itemsToProcess.length})`,
+        });
+
         const pageObj = parsedPdfPages?.find(candidate => `pdf-page-${candidate.pageNum}` === item.pageId);
         let croppedImageData = null;
         if (pageObj) {
@@ -531,31 +571,66 @@ export function TaxInvoiceManagerView() {
         }
 
         if (!croppedImageData) {
-          alert(`일부 페이지(${item.filename})의 이미지를 준비하지 못했습니다.`);
-          return;
+          throw new Error(`일부 페이지(${item.filename})의 이미지를 준비하지 못했습니다.`);
         }
 
         entries.push({ filename: item.filename, imageDataUrl: croppedImageData });
       }
 
+      // 2단계: Google Drive 업로드
       let targetDir = '';
       let savedCount = 0;
-      for (const entry of entries) {
+      for (let i = 0; i < entries.length; i++) {
+        const entry = entries[i];
+        const step2Percent = 50 + Math.round(((i + 1) / entries.length) * 50);
+        setSaveProgress({
+          show: true,
+          step: 2,
+          current: i + 1,
+          total: entries.length,
+          percent: step2Percent,
+          fileName: entry.filename,
+          message: `2단계: Google Drive (월정산/${targetYm}) 업로드 중... (${i + 1} / ${entries.length}) [${step2Percent}%]`,
+        });
+
         const result = await apiClient.post('/api/settlement/save-matched-images', {
           targetYm,
           documentType: 'invoice',
           entries: [entry],
           sourcePdfName: pdfFile?.name || '',
         }, { timeout: 300000 });
-        savedCount += result.savedFiles.length;
-        targetDir = result.targetDir;
+        savedCount += result.savedFiles?.length || 0;
+        targetDir = result.targetDir || targetDir;
       }
+
+      setSaveProgress({
+        show: true,
+        step: 2,
+        current: entries.length,
+        total: entries.length,
+        percent: 100,
+        fileName: '저장 완료',
+        message: 'Google Drive 저장 완료!',
+      });
+
       alert(`${savedCount}개 계산서 파일을 Google Drive(월정산/${targetYm})에 성공적으로 업로드했습니다!\n저장 경로: ${targetDir}`);
       if (!singleItem) {
         resetMatchingWork();
       }
     } catch (err) {
       alert(`저장에 실패했습니다.\n${err.message}`);
+    } finally {
+      savingRef.current = false;
+      setIsSaving(false);
+      setSaveProgress({
+        show: false,
+        step: 1,
+        current: 0,
+        total: 0,
+        percent: 0,
+        fileName: '',
+        message: '',
+      });
     }
   };
 
@@ -1420,9 +1495,22 @@ export function TaxInvoiceManagerView() {
             {/* 최종 저장 버튼 */}
             <button
               onClick={() => handleSaveWork()}
-              style={btnSaveMainStyle}
+              disabled={isSaving}
+              style={{
+                ...btnSaveMainStyle,
+                opacity: isSaving ? 0.7 : 1,
+                cursor: isSaving ? 'not-allowed' : 'pointer',
+              }}
             >
-              <CheckCircle2 size={16} /> Google Drive로 저장
+              {isSaving ? (
+                <>
+                  <Loader2 size={16} className="animate-spin" /> 저장 진행 중 ({saveProgress.current}/{saveProgress.total || 1})...
+                </>
+              ) : (
+                <>
+                  <CheckCircle2 size={16} /> Google Drive로 저장
+                </>
+              )}
             </button>
           </div>
         </div>
@@ -1660,6 +1748,108 @@ export function TaxInvoiceManagerView() {
         initialTargetYm={targetYm}
         sites={sortedSites}
       />
+
+      {/* 실시간 업로드 프로그레스 모달 (중복 클릭 방지 락 연동) */}
+      {saveProgress.show && (
+        <div style={{
+          position: 'fixed',
+          top: 0,
+          left: 0,
+          right: 0,
+          bottom: 0,
+          backgroundColor: 'rgba(15, 23, 42, 0.65)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          zIndex: 9999,
+          backdropFilter: 'blur(3px)',
+        }}>
+          <div style={{
+            width: '480px',
+            backgroundColor: '#ffffff',
+            borderRadius: '16px',
+            padding: '28px 24px',
+            boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.25)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '16px',
+            border: '1px solid #e2e8f0',
+          }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
+              <div style={{
+                width: '44px',
+                height: '44px',
+                borderRadius: '12px',
+                backgroundColor: saveProgress.step === 1 ? '#eff6ff' : '#f0fdf4',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                color: saveProgress.step === 1 ? '#2563eb' : '#16a34a',
+                flexShrink: 0,
+              }}>
+                <Loader2 size={26} className="animate-spin" />
+              </div>
+              <div style={{ overflow: 'hidden' }}>
+                <h3 style={{ margin: 0, fontSize: '16px', fontWeight: 700, color: '#0f172a' }}>
+                  {saveProgress.step === 1 ? '1단계: 고해상도 이미지 생성 중' : '2단계: Google Drive 업로드 중'}
+                </h3>
+                <p style={{ margin: '3px 0 0 0', fontSize: '13px', color: '#64748b' }}>
+                  {saveProgress.step === 1
+                    ? `3mm 크롭 반영 고해상도 이미지 준비 중 (${saveProgress.current} / ${saveProgress.total})`
+                    : `Google Drive (월정산/${targetYm}) 업로드 중 (${saveProgress.current} / ${saveProgress.total})`}
+                </p>
+              </div>
+            </div>
+
+            {/* 프로그레스 바 트랙 */}
+            <div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '6px', fontSize: '13px', fontWeight: 600 }}>
+                <span style={{ color: '#334155' }}>
+                  {saveProgress.step === 1 ? '고해상도 이미지 크롭' : 'Google Drive 동기화'}
+                </span>
+                <span style={{ color: saveProgress.step === 1 ? '#2563eb' : '#16a34a', fontWeight: 700 }}>
+                  {saveProgress.percent}%
+                </span>
+              </div>
+              <div style={{
+                width: '100%',
+                height: '10px',
+                backgroundColor: '#f1f5f9',
+                borderRadius: '999px',
+                overflow: 'hidden',
+              }}>
+                <div style={{
+                  width: `${saveProgress.percent}%`,
+                  height: '100%',
+                  backgroundColor: saveProgress.step === 1 ? '#3b82f6' : '#16a34a',
+                  borderRadius: '999px',
+                  transition: 'width 0.25s ease-out',
+                }} />
+              </div>
+            </div>
+
+            {/* 현재 처리 중인 파일명 */}
+            <div style={{
+              padding: '10px 12px',
+              backgroundColor: '#f8fafc',
+              borderRadius: '8px',
+              border: '1px solid #e2e8f0',
+              fontSize: '12px',
+              color: '#475569',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+            }}>
+              <span style={{ fontWeight: 700, color: '#1e293b' }}>현재 파일: </span>
+              <span title={saveProgress.fileName}>{saveProgress.fileName || '준비 중...'}</span>
+            </div>
+
+            <p style={{ margin: 0, fontSize: '11px', color: '#94a3b8', textAlign: 'center' }}>
+              저장 완료 시까지 화면을 닫거나 새로고침하지 마세요. (중복 방지 락 활성화됨)
+            </p>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -276,6 +276,11 @@ function buildDailyRecordsMap({ workers, year, month, attendanceRows = [], manua
         bqAttMap.get(`${dateStr}|mem:${worker.workerName}`) ||
         null;
 
+      const remoteDetected = bqRow ? Boolean(bqRow.remote_session_detected) : false;
+      const remoteType = bqRow && bqRow.remote_session_type ? String(bqRow.remote_session_type) : '';
+      const remoteEvidence = bqRow && bqRow.remote_session_evidence ? String(bqRow.remote_session_evidence) : '';
+      const locationMatched = bqRow && bqRow.location_matched !== undefined ? Boolean(bqRow.location_matched) : true;
+
       if (bqRow && (bqRow.login_time || bqRow.logout_time)) {
         // 실제 로그인/로그아웃 기록 있음
         dayType = 'work';
@@ -352,6 +357,10 @@ function buildDailyRecordsMap({ workers, year, month, attendanceRows = [], manua
         penaltyBadges: isFuture ? [] : penaltyInfo.penaltyBadges,
         lateType: isFuture ? null : penaltyInfo.lateType,
         earlyType: isFuture ? null : penaltyInfo.earlyType,
+        remoteDetected: isFuture ? false : remoteDetected,
+        remoteType: isFuture ? '' : remoteType,
+        remoteEvidence: isFuture ? '' : remoteEvidence,
+        locationMatched: isFuture ? true : locationMatched,
         isFuture,
         hasManualOverride,
       };

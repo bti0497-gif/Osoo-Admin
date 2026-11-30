@@ -219,6 +219,26 @@ async function findFileInFolder(parentFolderId, fileName) {
   return files.find(f => f.name.replace(/\s+/g, '') === targetClean) || null;
 }
 
+async function findAllFilesInFolder(parentFolderId, fileName) {
+  if (!drive) return [];
+  const normalizedParentId = String(parentFolderId || '').trim();
+  const normalizedName = String(fileName || '').trim();
+  if (!normalizedParentId || !normalizedName) return [];
+
+  const response = await drive.files.list({
+    q: `'${normalizedParentId}' in parents and trashed=false`,
+    fields: 'files(id, name, modifiedTime, createdTime, webViewLink, webContentLink)',
+    spaces: 'drive',
+    includeItemsFromAllDrives: true,
+    supportsAllDrives: true,
+    pageSize: 1000
+  });
+
+  const files = response.data.files || [];
+  const targetClean = normalizedName.replace(/\s+/g, '');
+  return files.filter(f => f.name.replace(/\s+/g, '') === targetClean);
+}
+
 async function getOrCreateFolderPath(rootFolderId, segments = []) {
   let currentFolder = { id: rootFolderId, name: '', webViewLink: '' };
 
@@ -241,11 +261,34 @@ async function uploadBufferToFolder({ folderId, fileName, buffer, mimeType }) {
   if (!fileName) throw new Error('Google Drive file name이 필요합니다.');
 
   const { Readable } = require('stream');
-  const existingFile = await findFileInFolder(folderId, fileName);
+  const matchingFiles = await findAllFilesInFolder(folderId, fileName);
+
+  let targetFile = null;
+  if (matchingFiles.length > 0) {
+    // modifiedTime 기준 최신 순 정렬
+    matchingFiles.sort((a, b) => new Date(b.modifiedTime || b.createdTime || 0) - new Date(a.modifiedTime || a.createdTime || 0));
+    targetFile = matchingFiles[0];
+
+    // 중복 파일이 2개 이상일 경우 최신 1개만 남기고 이전 중복 파일들 즉시 정리(삭제)
+    if (matchingFiles.length > 1) {
+      for (let i = 1; i < matchingFiles.length; i++) {
+        try {
+          await drive.files.delete({
+            fileId: matchingFiles[i].id,
+            supportsAllDrives: true,
+          });
+          console.log(`[DriveService] 중복 파일 삭제 완료: ${matchingFiles[i].name} (${matchingFiles[i].id})`);
+        } catch (delErr) {
+          console.warn(`[DriveService] 중복 파일 삭제 실패 (${matchingFiles[i].id}):`, delErr.message);
+        }
+      }
+    }
+  }
+
   const mediaBody = Readable.from(buffer);
-  const response = existingFile
+  const response = targetFile
     ? await drive.files.update({
-        fileId: existingFile.id,
+        fileId: targetFile.id,
         media: { mimeType: mimeType || 'application/octet-stream', body: mediaBody },
         fields: 'id, name, webViewLink, webContentLink',
         supportsAllDrives: true
@@ -310,6 +353,7 @@ module.exports = {
   getOrCreateFolder,
   findFolderInParent,
   findFileInFolder,
+  findAllFilesInFolder,
   getOrCreateFolderPath,
   getSingleSettlementRootFolder,
   uploadBufferToFolder,

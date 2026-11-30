@@ -15,6 +15,7 @@ export function HrAnnualWorkspace({
   onUpdateSalaryRecommendation,
   onToggleConfirmAnnual,
   onViewApology,
+  onOpenReportView,
 }) {
   if (!annualSummary) {
     return (
@@ -50,6 +51,16 @@ export function HrAnnualWorkspace({
             </h2>
           </div>
           <div style={styles.titleRight}>
+            {onOpenReportView && (
+              <button
+                type="button"
+                onClick={onOpenReportView}
+                style={styles.openReportBtn}
+                title="13개 시트(연간종합 + 1~12월 만능달력) 미리보기 및 엑셀 다운로드 화면으로 이동"
+              >
+                📥 연간 근태보고서 엑셀 출력 (13시트)
+              </button>
+            )}
             <span
               style={{
                 ...styles.confirmedStatusBadge,
@@ -155,6 +166,22 @@ const styles = {
   titleRight: {
     display: 'flex',
     alignItems: 'center',
+    gap: '8px',
+  },
+  openReportBtn: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: '6px',
+    padding: '6px 12px',
+    backgroundColor: '#059669',
+    color: '#ffffff',
+    border: 'none',
+    borderRadius: '7px',
+    fontSize: '12px',
+    fontWeight: 800,
+    cursor: 'pointer',
+    boxShadow: '0 1px 3px rgba(5, 150, 105, 0.25)',
+    transition: 'background-color 0.15s ease',
   },
   confirmedStatusBadge: {
     fontSize: '11px',

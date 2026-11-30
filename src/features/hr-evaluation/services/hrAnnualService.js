@@ -44,6 +44,11 @@ export function calculateWorkerMonthlySummary(worker, workerRecord, scoringSetti
   let lateCount = 0;
   let earlyLeaveCount = 0;
   let autoLogoutCount = 0;
+  let normalCheckInCount = 0;
+  let normalCheckOutCount = 0;
+  let earlyClockOutCount = 0;
+  let remoteDetectedCount = 0;
+  let directAccessCount = 0;
   let rawAutoPenaltyTotal = 0;
   let excusedPenaltyTotal = 0;
   let finalAttendancePenalty = 0;
@@ -88,6 +93,36 @@ export function calculateWorkerMonthlySummary(worker, workerRecord, scoringSetti
     }
     if (rec.earlyType === '20시자동퇴근' || rec.autoLogout) {
       autoLogoutCount += 1;
+    }
+    if (rec.earlyType === '일찍퇴근') {
+      earlyClockOutCount += 1;
+    }
+
+    const isNormalCheckIn =
+      (rec.dayType === 'work' || rec.dayType === 'early_leave') &&
+      Boolean(rec.checkIn && rec.checkIn !== '-') &&
+      !rec.lateType;
+    if (isNormalCheckIn) {
+      normalCheckInCount += 1;
+    }
+
+    const isNormalCheckOut =
+      rec.dayType === 'work' &&
+      Boolean(rec.checkOut && rec.checkOut !== '-') &&
+      !rec.autoLogout &&
+      rec.earlyType !== '20시자동퇴근' &&
+      rec.earlyType !== '일찍퇴근';
+    if (isNormalCheckOut) {
+      normalCheckOutCount += 1;
+    }
+
+    if (Boolean(rec.remoteDetected)) {
+      remoteDetectedCount += 1;
+    }
+
+    const hasAnyCheck = Boolean((rec.checkIn && rec.checkIn !== '-') || (rec.checkOut && rec.checkOut !== '-'));
+    if (hasAnyCheck && !rec.remoteDetected) {
+      directAccessCount += 1;
     }
 
     const autoPts = Number(rec.autoPenaltyPoints) || 0;
@@ -134,6 +169,12 @@ export function calculateWorkerMonthlySummary(worker, workerRecord, scoringSetti
     lateCount,
     earlyLeaveCount,
     autoLogoutCount,
+    normalCheckInCount,
+    normalCheckOutCount,
+    earlyClockOutCount,
+    remoteDetectedCount,
+    directAccessCount,
+    absentDays: leaveBreakdown.absent || 0,
     rawAutoPenaltyTotal,
     excusedPenaltyTotal,
     finalAttendancePenalty,
@@ -238,6 +279,12 @@ export function calculateWorkerAnnualSummary(
   let annualLateCount = 0;
   let annualEarlyLeaveCount = 0;
   let annualAutoLogoutCount = 0;
+  let annualNormalCheckInCount = 0;
+  let annualNormalCheckOutCount = 0;
+  let annualEarlyClockOutCount = 0;
+  let annualRemoteDetectedCount = 0;
+  let annualDirectAccessCount = 0;
+  let annualAbsentDays = 0;
   let annualFinalAttendancePenalty = 0;
   let annualExcusedPenaltyTotal = 0;
   let annualRewardTotal = 0;
@@ -274,6 +321,12 @@ export function calculateWorkerAnnualSummary(
     annualLateCount += mSum.lateCount;
     annualEarlyLeaveCount += mSum.earlyLeaveCount;
     annualAutoLogoutCount += mSum.autoLogoutCount;
+    annualNormalCheckInCount += mSum.normalCheckInCount || 0;
+    annualNormalCheckOutCount += mSum.normalCheckOutCount || 0;
+    annualEarlyClockOutCount += mSum.earlyClockOutCount || 0;
+    annualRemoteDetectedCount += mSum.remoteDetectedCount || 0;
+    annualDirectAccessCount += mSum.directAccessCount || 0;
+    annualAbsentDays += mSum.absentDays || 0;
     annualFinalAttendancePenalty += mSum.finalAttendancePenalty;
     annualExcusedPenaltyTotal += mSum.excusedPenaltyTotal;
     annualRewardTotal += mSum.rewardTotal;
@@ -328,6 +381,12 @@ export function calculateWorkerAnnualSummary(
     annualLateCount,
     annualEarlyLeaveCount,
     annualAutoLogoutCount,
+    annualNormalCheckInCount,
+    annualNormalCheckOutCount,
+    annualEarlyClockOutCount,
+    annualRemoteDetectedCount,
+    annualDirectAccessCount,
+    annualAbsentDays,
     annualAttendanceIssuesCount,
     annualFinalAttendancePenalty,
     annualExcusedPenaltyTotal,

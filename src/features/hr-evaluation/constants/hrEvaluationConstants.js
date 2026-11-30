@@ -292,6 +292,10 @@ export function createEmptyWorkerMonthlyRecord(worker, year, month) {
       penaltyBadges: [],
       lateType: null,
       earlyType: null,
+      remoteDetected: false,
+      remoteType: '',
+      remoteEvidence: '',
+      locationMatched: true,
       isFuture,
       hasManualOverride: false,
     };

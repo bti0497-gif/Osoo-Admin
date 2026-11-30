@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, useCallback } from 'react';
+import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import { FileCheck, ArrowLeft, Building2, ExternalLink, CheckCircle2, Grid, Upload, Download, Loader2, RefreshCw } from 'lucide-react';
 import { useSiteMaster } from '../certificate/hooks/useSiteMaster';
 import { usePdfLoader } from '../certificate/pdf-parser/hooks/usePdfLoader';
@@ -16,6 +16,28 @@ export function DepositReceiptManagerView() {
   const [isDragging, setIsDragging] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
   const [downloadModalOpen, setDownloadModalOpen] = useState(false);
+
+  // 저장 중복 클릭 방지 및 실시간 진행률 상태
+  const [isSaving, setIsSaving] = useState(false);
+  const [saveProgress, setSaveProgress] = useState({
+    show: false,
+    step: 1, // 1: 준비, 2: Google Drive 업로드
+    current: 0,
+    total: 0,
+    percent: 0,
+    fileName: '',
+    message: '',
+  });
+  const savingRef = useRef(false);
+
+  // PDF 로드 및 4분할 진행률 상태
+  const [splitProgress, setSplitProgress] = useState({
+    show: false,
+    current: 0,
+    total: 0,
+    percent: 0,
+    message: '',
+  });
 
   // PDF 파일 선택 / 드롭 처리
   const handlePdfSelect = async (e) => {
@@ -41,19 +63,46 @@ export function DepositReceiptManagerView() {
       setPdfFile(file);
       setMatchedItems({});
       setSelectedMatchedId(null);
-      const pages = await loadPdf(file);
-      if (!pages?.length) return;
-      const nextItems = [];
-      for (let pageIndex = 0; pageIndex < pages.length; pageIndex += 1) {
-        const pageImage = await generateThumbnail(pageIndex, pages, 150 / 72);
-        if (!pageImage) continue;
-        for (const roi of DEPOSIT_RECEIPT_ROIS) {
-          const imageDataUrl = await cropDepositReceipt(pageImage, roi);
-          if (imageDataUrl) nextItems.push({ id: `receipt-${pageIndex + 1}-${roi.id}`, pageNumber: pageIndex + 1, receiptNumber: roi.id, label: `${pageIndex + 1}-${roi.id}`, imageDataUrl });
+      setSplitProgress({ show: true, current: 0, total: 1, percent: 5, message: 'PDF 문서 로드 중...' });
+
+      try {
+        const pages = await loadPdf(file);
+        if (!pages?.length) {
+          setSplitProgress({ show: false, current: 0, total: 0, percent: 0, message: '' });
+          return;
         }
+        const nextItems = [];
+        for (let pageIndex = 0; pageIndex < pages.length; pageIndex += 1) {
+          const percent = Math.round(((pageIndex + 1) / pages.length) * 100);
+          setSplitProgress({
+            show: true,
+            current: pageIndex + 1,
+            total: pages.length,
+            percent,
+            message: `PDF 페이지 4분할 이미지 생성 중... (${pageIndex + 1} / ${pages.length} 페이지)`,
+          });
+
+          const pageImage = await generateThumbnail(pageIndex, pages, 150 / 72);
+          if (!pageImage) continue;
+          for (const roi of DEPOSIT_RECEIPT_ROIS) {
+            const imageDataUrl = await cropDepositReceipt(pageImage, roi);
+            if (imageDataUrl) {
+              nextItems.push({
+                id: `receipt-${pageIndex + 1}-${roi.id}`,
+                pageNumber: pageIndex + 1,
+                receiptNumber: roi.id,
+                label: `${pageIndex + 1}-${roi.id}`,
+                imageDataUrl,
+              });
+            }
+          }
+          await new Promise(r => setTimeout(r, 0));
+        }
+        setSplitItems(nextItems);
+        setSelectedIndex(0);
+      } finally {
+        setSplitProgress({ show: false, current: 0, total: 0, percent: 0, message: '' });
       }
-      setSplitItems(nextItems);
-      setSelectedIndex(0);
     } else {
       alert('PDF 파일만 선택이 가능합니다.');
     }
@@ -359,6 +408,9 @@ export function DepositReceiptManagerView() {
   };
 
   const handleSaveWork = async (singleItem = null) => {
+    // 중복 클릭 및 동시 실행 방지 락
+    if (savingRef.current || isSaving) return;
+
     // React 이벤트 객체 방어: singleItem이 실제 매칭 항목 객체(filename과 itemId 필요)인지 검사
     const isValidSingleItem = singleItem && typeof singleItem === 'object' && !singleItem.nativeEvent && singleItem.itemId && singleItem.filename;
     let itemsToProcess = [];
@@ -390,10 +442,35 @@ export function DepositReceiptManagerView() {
     }));
     if (!entries.length) return alert('저장할 입금표 매칭이 없습니다.\n\n먼저 입금표를 선택하고 거래처명을 지정하거나 매칭을 진행해주세요.');
     if (entries.some((entry) => !entry.imageDataUrl)) return alert('입금표 이미지를 준비하지 못했습니다.');
+
+    savingRef.current = true;
+    setIsSaving(true);
+    setSaveProgress({
+      show: true,
+      step: 2,
+      current: 0,
+      total: entries.length,
+      percent: 0,
+      fileName: entries[0]?.filename || '',
+      message: `Google Drive (월정산/${targetYm}) 업로드 중... (0 / ${entries.length})`,
+    });
+
     try {
       let savedCount = 0;
       let targetDir = '';
-      for (const entry of entries) {
+      for (let i = 0; i < entries.length; i++) {
+        const entry = entries[i];
+        const percent = Math.round(((i + 1) / entries.length) * 100);
+        setSaveProgress({
+          show: true,
+          step: 2,
+          current: i + 1,
+          total: entries.length,
+          percent,
+          fileName: entry.filename,
+          message: `Google Drive (월정산/${targetYm}) 업로드 중... (${i + 1} / ${entries.length}) [${percent}%]`,
+        });
+
         const result = await apiClient.post('/api/settlement/save-matched-images', {
           targetYm,
           documentType: 'deposit',
@@ -403,6 +480,17 @@ export function DepositReceiptManagerView() {
         savedCount += result.savedFiles?.length || 0;
         targetDir = result.targetDir || targetDir;
       }
+
+      setSaveProgress({
+        show: true,
+        step: 2,
+        current: entries.length,
+        total: entries.length,
+        percent: 100,
+        fileName: '저장 완료',
+        message: 'Google Drive 저장 완료!',
+      });
+
       alert(`${savedCount}개 입금표 파일을 Google Drive(월정산/${targetYm})에 성공적으로 업로드했습니다!\n저장 경로: ${targetDir}`);
       if (!singleItem) {
         setMatchedItems({});
@@ -411,6 +499,18 @@ export function DepositReceiptManagerView() {
       }
     } catch (error) {
       alert(`입금표 저장에 실패했습니다.\n${error.message}`);
+    } finally {
+      savingRef.current = false;
+      setIsSaving(false);
+      setSaveProgress({
+        show: false,
+        step: 1,
+        current: 0,
+        total: 0,
+        percent: 0,
+        fileName: '',
+        message: '',
+      });
     }
   };
 
@@ -796,9 +896,22 @@ export function DepositReceiptManagerView() {
             {/* 최종 저장 버튼 */}
             <button
               onClick={() => handleSaveWork()}
-              style={btnSaveMainStyle}
+              disabled={isSaving}
+              style={{
+                ...btnSaveMainStyle,
+                opacity: isSaving ? 0.7 : 1,
+                cursor: isSaving ? 'not-allowed' : 'pointer',
+              }}
             >
-              <CheckCircle2 size={16} /> Google Drive로 저장
+              {isSaving ? (
+                <>
+                  <Loader2 size={16} className="animate-spin" /> 저장 진행 중 ({saveProgress.current}/{saveProgress.total || 1})...
+                </>
+              ) : (
+                <>
+                  <CheckCircle2 size={16} /> Google Drive로 저장
+                </>
+              )}
             </button>
           </div>
         </div>
@@ -875,6 +988,181 @@ export function DepositReceiptManagerView() {
         initialTargetYm={targetYm}
         sites={sortedSites}
       />
+
+      {/* 실시간 업로드 프로그레스 모달 (중복 클릭 방지 락 연동) */}
+      {saveProgress.show && (
+        <div style={{
+          position: 'fixed',
+          top: 0,
+          left: 0,
+          right: 0,
+          bottom: 0,
+          backgroundColor: 'rgba(15, 23, 42, 0.65)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          zIndex: 9999,
+          backdropFilter: 'blur(3px)',
+        }}>
+          <div style={{
+            width: '480px',
+            backgroundColor: '#ffffff',
+            borderRadius: '16px',
+            padding: '28px 24px',
+            boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.25)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '16px',
+            border: '1px solid #e2e8f0',
+          }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
+              <div style={{
+                width: '44px',
+                height: '44px',
+                borderRadius: '12px',
+                backgroundColor: '#f0fdf4',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                color: '#16a34a',
+                flexShrink: 0,
+              }}>
+                <Loader2 size={26} className="animate-spin" />
+              </div>
+              <div style={{ overflow: 'hidden' }}>
+                <h3 style={{ margin: 0, fontSize: '16px', fontWeight: 700, color: '#0f172a' }}>
+                  Google Drive 업로드 중
+                </h3>
+                <p style={{ margin: '3px 0 0 0', fontSize: '13px', color: '#64748b' }}>
+                  Google Drive (월정산/{targetYm}) 업로드 중 ({saveProgress.current} / ${saveProgress.total})
+                </p>
+              </div>
+            </div>
+
+            {/* 프로그레스 바 트랙 */}
+            <div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '6px', fontSize: '13px', fontWeight: 600 }}>
+                <span style={{ color: '#334155' }}>
+                  Google Drive 동기화
+                </span>
+                <span style={{ color: '#16a34a', fontWeight: 700 }}>
+                  {saveProgress.percent}%
+                </span>
+              </div>
+              <div style={{
+                width: '100%',
+                height: '10px',
+                backgroundColor: '#f1f5f9',
+                borderRadius: '999px',
+                overflow: 'hidden',
+              }}>
+                <div style={{
+                  width: `${saveProgress.percent}%`,
+                  height: '100%',
+                  backgroundColor: '#16a34a',
+                  borderRadius: '999px',
+                  transition: 'width 0.25s ease-out',
+                }} />
+              </div>
+            </div>
+
+            {/* 현재 처리 중인 파일명 */}
+            <div style={{
+              padding: '10px 12px',
+              backgroundColor: '#f8fafc',
+              borderRadius: '8px',
+              border: '1px solid #e2e8f0',
+              fontSize: '12px',
+              color: '#475569',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+            }}>
+              <span style={{ fontWeight: 700, color: '#1e293b' }}>현재 파일: </span>
+              <span title={saveProgress.fileName}>{saveProgress.fileName || '준비 중...'}</span>
+            </div>
+
+            <p style={{ margin: 0, fontSize: '11px', color: '#94a3b8', textAlign: 'center' }}>
+              저장 완료 시까지 화면을 닫거나 새로고침하지 마세요. (중복 방지 락 활성화됨)
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* PDF 로드 및 4분할 진행 모달 */}
+      {splitProgress.show && (
+        <div style={{
+          position: 'fixed',
+          top: 0,
+          left: 0,
+          right: 0,
+          bottom: 0,
+          backgroundColor: 'rgba(15, 23, 42, 0.65)',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          zIndex: 9999,
+          backdropFilter: 'blur(3px)',
+        }}>
+          <div style={{
+            width: '440px',
+            backgroundColor: '#ffffff',
+            borderRadius: '16px',
+            padding: '24px',
+            boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.25)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '14px',
+            border: '1px solid #e2e8f0',
+          }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
+              <div style={{
+                width: '44px',
+                height: '44px',
+                borderRadius: '12px',
+                backgroundColor: '#f0fdf4',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                color: '#16a34a',
+                flexShrink: 0,
+              }}>
+                <Loader2 size={24} className="animate-spin" />
+              </div>
+              <div style={{ overflow: 'hidden' }}>
+                <h3 style={{ margin: 0, fontSize: '15px', fontWeight: 700, color: '#0f172a' }}>
+                  입금표 분할 처리 중
+                </h3>
+                <p style={{ margin: '3px 0 0 0', fontSize: '13px', color: '#64748b' }}>
+                  {splitProgress.message || `PDF 페이지 4분할 이미지 생성 중... (${splitProgress.current} / ${splitProgress.total} 페이지)`}
+                </p>
+              </div>
+            </div>
+
+            <div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '6px', fontSize: '12px', fontWeight: 600 }}>
+                <span style={{ color: '#334155' }}>페이지 분할 렌더링</span>
+                <span style={{ color: '#16a34a', fontWeight: 700 }}>{splitProgress.percent}%</span>
+              </div>
+              <div style={{
+                width: '100%',
+                height: '8px',
+                backgroundColor: '#f1f5f9',
+                borderRadius: '999px',
+                overflow: 'hidden',
+              }}>
+                <div style={{
+                  width: `${splitProgress.percent}%`,
+                  height: '100%',
+                  backgroundColor: '#16a34a',
+                  borderRadius: '999px',
+                  transition: 'width 0.2s ease-out',
+                }} />
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

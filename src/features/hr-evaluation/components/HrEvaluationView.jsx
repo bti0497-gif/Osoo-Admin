@@ -5,6 +5,7 @@ import { HrBoardRefDrawer } from './HrBoardRefDrawer';
 import { HrCalendarWorkspace } from './HrCalendarWorkspace';
 import { HrListWorkspace } from './HrListWorkspace';
 import { HrAnnualWorkspace } from './HrAnnualWorkspace';
+import { HrAnnualReportWorkspace } from './HrAnnualReportWorkspace';
 import { HrRankingWorkspace } from './HrRankingWorkspace';
 import { HrRightSidebarDashboard } from './HrRightSidebarDashboard';
 import { HrScoringSettingsModal } from './modals/HrScoringSettingsModal';
@@ -100,7 +101,7 @@ export function HrEvaluationView({ currentUser }) {
             ))}
           </select>
 
-          {/* 뷰 전환 세그먼트 아이콘 버튼 그룹 (달력 | 목록 | 연간 고과 | 순위) */}
+          {/* 뷰 전환 세그먼트 아이콘 버튼 그룹 (달력 | 목록 | 연간 고과 | 순위 | 연간보고서) */}
           <div style={styles.segmentGroup}>
             <TooltipIconButton
               icon="📅"
@@ -126,7 +127,26 @@ export function HrEvaluationView({ currentUser }) {
               active={viewMode === 'ranking'}
               onClick={() => setViewMode('ranking')}
             />
+            <TooltipIconButton
+              icon="📑"
+              tooltip="연간 근태보고서 (13시트 만능달력 엑셀 출력)"
+              active={viewMode === 'report'}
+              onClick={() => setViewMode('report')}
+            />
           </div>
+
+          {/* 연간 근태보고서 원클릭 바로가기 버튼 */}
+          <button
+            type="button"
+            onClick={() => setViewMode('report')}
+            style={{
+              ...styles.reportQuickBtn,
+              backgroundColor: viewMode === 'report' ? '#1e40af' : '#2563eb',
+            }}
+            title="연간 근태보고서 (13시트 만능달력 엑셀 출력) 화면으로 이동"
+          >
+            📥 연간보고서 출력
+          </button>
 
           {/* 우측 경량 아이콘 액션 버튼: 소통게시판 참고 (배지), 기준 설정 & 초기화 */}
           <div style={styles.rightActions}>
@@ -204,6 +224,19 @@ export function HrEvaluationView({ currentUser }) {
               onUpdateSalaryRecommendation={updateSalaryRecommendation}
               onToggleConfirmAnnual={toggleConfirmAnnualEvaluation}
               onViewApology={setSelectedApologyPenalty}
+              onOpenReportView={() => setViewMode('report')}
+            />
+          )}
+
+          {viewMode === 'report' && (
+            <HrAnnualReportWorkspace
+              year={year}
+              month={month}
+              annualSummary={currentWorkerAnnualSummary}
+              workers={dropdownEvaluations || rankedEvaluations}
+              selectedWorkerId={selectedWorkerId}
+              onSelectWorker={setSelectedWorkerId}
+              onChangeYear={(nextY) => changeYearMonth(nextY, month)}
             />
           )}
 
@@ -333,6 +366,21 @@ const styles = {
     border: '1px solid #cbd5e1',
     gap: '3px',
     flexShrink: 0,
+  },
+  reportQuickBtn: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: '4px',
+    padding: '5px 10px',
+    color: '#ffffff',
+    border: 'none',
+    borderRadius: '6px',
+    fontSize: '12px',
+    fontWeight: 700,
+    cursor: 'pointer',
+    flexShrink: 0,
+    boxShadow: '0 1px 2px rgba(0, 0, 0, 0.05)',
+    transition: 'all 0.15s ease-in-out',
   },
   rightActions: {
     marginLeft: 'auto',

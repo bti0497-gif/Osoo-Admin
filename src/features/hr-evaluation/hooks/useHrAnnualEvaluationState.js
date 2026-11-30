@@ -24,7 +24,7 @@ export function useHrAnnualEvaluationState({
   const [annualMetaState, setAnnualMetaState] = useState({});
   const [serverAnnualMonthCache, setServerAnnualMonthCache] = useState(null);
 
-  const isAnnualOrRanking = viewMode === 'annual' || viewMode === 'ranking';
+  const isAnnualOrRanking = viewMode === 'annual' || viewMode === 'ranking' || viewMode === 'report';
 
   // 연간/순위 화면 진입 시 실제 BigQuery 1~12월 출결/평가 데이터 비동기 조회
   useEffect(() => {
