@@ -329,6 +329,26 @@ export function useMonthlySettlementAuto(currentUser = null) {
   const generateSeonsanYangpyeongReport = useCallback((inputs = {}, y = year, m = month) =>
     generateSeonsanReport(inputs, y, m, 'yangpyeong'), [generateSeonsanReport]);
 
+  const generateHoengseongReport = useCallback((inputs = {}, y = year, m = month, dir = 'gangneung') => {
+    const isIncheon = dir === 'incheon' || dir === 'hoengseong_incheon';
+    const siteId = isIncheon ? 'hoengseong_incheon' : 'hoengseong_gangneung';
+    const siteName = isIncheon ? '횡성휴게소(인천방향)' : '횡성휴게소(강릉방향)';
+    const url = isIncheon ? '/api/settlement/generate/hoengseong-incheon' : '/api/settlement/generate/hoengseong-gangneung';
+    return requestSettlementGen({
+      siteId,
+      name: siteName,
+      url,
+      errorMsg: `${siteName} 정산 서류 생성 실패`,
+      toastSuccess: `${siteName} 정산 서류(유입량 공문 + 키트·약품·일지)가 성공적으로 작성되었습니다!`,
+    }, { ...inputs, direction: isIncheon ? 'incheon' : 'gangneung' }, y, m);
+  }, [requestSettlementGen, year, month]);
+
+  const generateHoengseongGangneungReport = useCallback((inputs = {}, y = year, m = month) =>
+    generateHoengseongReport(inputs, y, m, 'gangneung'), [generateHoengseongReport]);
+
+  const generateHoengseongIncheonReport = useCallback((inputs = {}, y = year, m = month) =>
+    generateHoengseongReport(inputs, y, m, 'incheon'), [generateHoengseongReport]);
+
   // 데이터관리 다운로드 사전 검사
   const checkDataReady = useCallback(async (siteId, targetYear = year, targetMonth = month) => {
     try {
@@ -385,6 +405,9 @@ export function useMonthlySettlementAuto(currentUser = null) {
     generateSeonsanReport,
     generateSeonsanChangwonReport,
     generateSeonsanYangpyeongReport,
+    generateHoengseongReport,
+    generateHoengseongGangneungReport,
+    generateHoengseongIncheonReport,
     checkDataReady,
   };
 }

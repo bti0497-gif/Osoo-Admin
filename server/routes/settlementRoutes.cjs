@@ -91,6 +91,12 @@ const {
   generateSeonsanHwpReport,
   generateSeonsanAllReports,
 } = require('../services/seonsanSettlementService.cjs');
+const {
+  getHoengseongStatus,
+  generateHoengseongInflowReport,
+  generateHoengseongKitMedReport,
+  generateHoengseongAllReports,
+} = require('../services/hoengseongSettlementService.cjs');
 const { getMonthlyPhotoSummary } = require('../services/photoExportService.cjs');
 const { downloadSettlementDocs } = require('../services/settlementDocDownloadService.cjs');
 
@@ -1300,6 +1306,72 @@ module.exports = function createSettlementRoutes(db, BASE_DIR, appDataPath) {
   router.post('/generate/seonsan-changwon', (req, res) => handleSeonsanGenerate(req, res, 'changwon'));
   router.post('/generate/seonsan-yangpyeong', (req, res) => handleSeonsanGenerate(req, res, 'yangpyeong'));
   router.post('/generate/seonsan-hwp', (req, res) => handleSeonsanGenerate(req, res, req.body?.direction || 'changwon'));
+
+  const handleHoengseongStatus = async (req, res, defaultDir = 'gangneung') => {
+    try {
+      const year = parseInt(req.query?.year || new Date().getFullYear(), 10);
+      const month = parseInt(req.query?.month || (new Date().getMonth() + 1), 10);
+      const direction = req.query?.direction || defaultDir;
+      try {
+        await ensureTemplateFileAsync('template_hoengseong_inflow.hwpx');
+      } catch (_) {}
+      const status = await getHoengseongStatus(year, month, direction);
+      return res.json({ success: true, ...status });
+    } catch (err) {
+      console.error('[settlementRoutes] hoengseong/status 오류:', err);
+      return res.status(500).json({ success: false, error: err.message });
+    }
+  };
+
+  const handleHoengseongGenerate = async (req, res, defaultDir = 'gangneung') => {
+    try {
+      const year = parseInt(req.body?.year || new Date().getFullYear(), 10);
+      const month = parseInt(req.body?.month || (new Date().getMonth() + 1), 10);
+      const direction = req.body?.direction || defaultDir;
+      const customInputs = req.body?.customInputs || {};
+      try {
+        await Promise.all([
+          ensureTemplateFileAsync('template_hoengseong_inflow.hwpx'),
+          ensureTemplateFileAsync('template_hoengseong_kit_med.hwpx'),
+        ]);
+      } catch (_) {}
+      const result = await generateHoengseongAllReports(year, month, direction, customInputs);
+      return res.json({
+        success: true,
+        ...result,
+        message: `[${result.siteName}] ${year}년 ${month}월 정산 서류(유입량 공문 + 키트·약품·일지)가 성공적으로 작성되었습니다.`,
+      });
+    } catch (err) {
+      console.error('[settlementRoutes] generate/hoengseong 오류:', err);
+      return res.status(500).json({ success: false, error: err.message });
+    }
+  };
+
+  router.get('/hoengseong/status', (req, res) => handleHoengseongStatus(req, res, req.query?.direction || 'gangneung'));
+  router.get('/hoengseong-gangneung/status', (req, res) => handleHoengseongStatus(req, res, 'gangneung'));
+  router.get('/hoengseong-incheon/status', (req, res) => handleHoengseongStatus(req, res, 'incheon'));
+  router.post('/generate/hoengseong', (req, res) => handleHoengseongGenerate(req, res, req.body?.direction || 'gangneung'));
+  router.post('/generate/hoengseong-gangneung', (req, res) => handleHoengseongGenerate(req, res, 'gangneung'));
+  router.post('/generate/hoengseong-incheon', (req, res) => handleHoengseongGenerate(req, res, 'incheon'));
+  router.post('/generate/hoengseong-kit-med', async (req, res) => {
+    try {
+      const year = parseInt(req.body?.year || new Date().getFullYear(), 10);
+      const month = parseInt(req.body?.month || (new Date().getMonth() + 1), 10);
+      const direction = req.body?.direction || 'gangneung';
+      try {
+        await ensureTemplateFileAsync('template_hoengseong_kit_med.hwpx');
+      } catch (_) {}
+      const result = await generateHoengseongKitMedReport(year, month, direction, req.body?.customInputs || {});
+      return res.json({
+        success: true,
+        ...result,
+        message: `[${result.siteName}] ${year}년 ${month}월 키트·약품·일지 HWPX가 성공적으로 작성되었습니다.`,
+      });
+    } catch (err) {
+      console.error('[settlementRoutes] generate/hoengseong-kit-med 오류:', err);
+      return res.status(500).json({ success: false, error: err.message });
+    }
+  });
 
   /**
    * POST /api/settlement/generate/cheongju

@@ -38,6 +38,8 @@ export function MonthlySettlementAutoView({ currentUser } = {}) {
     generateAndongReport,
     generateSeonsanChangwonReport,
     generateSeonsanYangpyeongReport,
+    generateHoengseongGangneungReport,
+    generateHoengseongIncheonReport,
     checkDataReady,
   } = useMonthlySettlementAuto(currentUser);
 
@@ -439,6 +441,16 @@ export function MonthlySettlementAutoView({ currentUser } = {}) {
                               }
                               if (site.id === 'seonsan_yangpyeong') {
                                 const ok = await generateSeonsanYangpyeongReport({}, year, month);
+                                if (ok) setCompletedSites(prev => ({ ...prev, [site.id]: true }));
+                                return;
+                              }
+                              if (site.id === 'hoengseong_gangneung') {
+                                const ok = await generateHoengseongGangneungReport({}, year, month);
+                                if (ok) setCompletedSites(prev => ({ ...prev, [site.id]: true }));
+                                return;
+                              }
+                              if (site.id === 'hoengseong_incheon') {
+                                const ok = await generateHoengseongIncheonReport({}, year, month);
                                 if (ok) setCompletedSites(prev => ({ ...prev, [site.id]: true }));
                                 return;
                               }

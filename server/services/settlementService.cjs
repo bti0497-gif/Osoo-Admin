@@ -61,10 +61,11 @@ const TEMPLATE_ALIASES = {
   'template_seonsan_changwon.hwp': ['template_seonsan_changwon.hwpx'],
   'template_seonsan_yangpyeong.hwpx': ['template_seonsan_yangpyeong.hwp'],
   'template_seonsan_yangpyeong.hwp': ['template_seonsan_yangpyeong.hwpx'],
-  'template_hoengseong_gangneung.hwpx': ['template_hoengseong_gangneung.hwp'],
-  'template_hoengseong_gangneung.hwp': ['template_hoengseong_gangneung.hwpx'],
-  'template_hoengseong_incheon.hwpx': ['template_hoengseong_incheon.hwp'],
-  'template_hoengseong_incheon.hwp': ['template_hoengseong_incheon.hwpx'],
+  'template_hoengseong_gangneung.hwpx': ['template_hoengseong_gangneung.hwp', 'template_hoengseong_inflow.hwpx'],
+  'template_hoengseong_gangneung.hwp': ['template_hoengseong_gangneung.hwpx', 'template_hoengseong_inflow.hwpx'],
+  'template_hoengseong_incheon.hwpx': ['template_hoengseong_incheon.hwp', 'template_hoengseong_inflow.hwpx'],
+  'template_hoengseong_incheon.hwp': ['template_hoengseong_incheon.hwpx', 'template_hoengseong_inflow.hwpx'],
+  'template_hoengseong_inflow.hwpx': ['template_hoengseong_gangneung.hwpx', 'template_hoengseong_incheon.hwpx'],
 };
 
 function getTemplateNameVariants(fileName) {
@@ -152,8 +153,8 @@ const DEFAULT_SITES = [
   { id: 'andong', name: '안동휴게소(부산방향)', shortName: '안동(부산)', type: 'hwp_excel', format: 'hwp + xlsx', template: 'template_andong.hwp', subTemplate: 'template_andong_excel.xlsx', description: '오수처리비 정산 보고서(한글 HWP) + 오수처리비 정산보고서(엑셀 XLSX 증빙)', sheets: ['정산보고서.hwp', '정산보고서.xlsx'] },
   { id: 'seonsan_changwon', name: '선산휴게소(창원방향)', shortName: '선산(창원)', type: 'hwp', format: 'hwpx', template: 'template_seonsan_changwon.hwpx', description: '도로공사 정산 서류(한글 HWPX) + 계산서/입금표 4종 + 성적서 4종 증빙', sheets: ['정산서류.hwpx'] },
   { id: 'seonsan_yangpyeong', name: '선산휴게소(양평방향)', shortName: '선산(양평)', type: 'hwp', format: 'hwpx', template: 'template_seonsan_yangpyeong.hwpx', description: '도로공사 정산 서류(한글 HWPX) + 계산서/입금표 4종 + 성적서 4종 증빙', sheets: ['정산서류.hwpx'] },
-  { id: 'hoengseong_gangneung', name: '횡성휴게소(강릉방향)', shortName: '횡성(강릉)', type: 'hwp', format: 'hwpx', template: 'template_hoengseong_gangneung.hwpx', description: '도로공사 정산 서류(한글 HWPX) + 계약서 + 계산서/입금표 + 성적서 증빙', sheets: ['정산서류.hwpx'] },
-  { id: 'hoengseong_incheon', name: '횡성휴게소(인천방향)', shortName: '횡성(인천)', type: 'hwp', format: 'hwpx', template: 'template_hoengseong_incheon.hwpx', description: '도로공사 정산 서류(한글 HWPX) + 계약서 + 계산서/입금표 + 성적서 증빙', sheets: ['정산서류.hwpx'] },
+  { id: 'hoengseong_gangneung', name: '횡성휴게소(강릉방향)', shortName: '횡성(강릉)', type: 'hwp', format: 'hwpx', template: 'template_hoengseong_inflow.hwpx', subTemplate: 'template_hoengseong_kit_med.hwpx', description: '유입량 공문(HWPX) + 키트·약품·일지(HWPX)', sheets: ['유입량공문.hwpx', '키트,약품,일지.hwpx'] },
+  { id: 'hoengseong_incheon', name: '횡성휴게소(인천방향)', shortName: '횡성(인천)', type: 'hwp', format: 'hwpx', template: 'template_hoengseong_inflow.hwpx', subTemplate: 'template_hoengseong_kit_med.hwpx', description: '유입량 공문(HWPX) + 키트·약품·일지(HWPX)', sheets: ['유입량공문.hwpx', '키트,약품,일지.hwpx'] },
 ];
 
 function loadTemplateConfig() {
