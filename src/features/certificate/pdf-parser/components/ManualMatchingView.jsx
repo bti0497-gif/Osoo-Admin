@@ -1,6 +1,7 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { PdfDropZone } from './PdfDropZone';
 import { PageThumbnailPanel } from './PageThumbnailPanel';
+import { CertificateRoiPreview } from './CertificateRoiPreview';
 import { DateSelector } from './DateSelector';
 import { DocTypeSelector } from './DocTypeSelector';
 import { FileNameEditor } from './FileNameEditor';
@@ -9,7 +10,7 @@ import { useSiteMaster } from '../../hooks/useSiteMaster';
 import { usePdfLoader } from '../hooks/usePdfLoader';
 import { useManualMatching } from '../hooks/useManualMatching';
 import { extractDatesFromFileName, generateFileName } from '../utils/namingRules';
-import { usePdfTemplate } from '../viewmodels/usePdfTemplate';
+import { usePdfTemplate, DEFAULT_LOCATION_VIEWPORT } from '../viewmodels/usePdfTemplate';
 import { getApiBase } from '../../../../core/api/serverConfig';
 
 function toBase64Utf8(value) {
@@ -24,7 +25,7 @@ export function ManualMatchingView() {
     setPages,
     pdfProgress,
     loadPdf,
-    generateRoiImage,
+    generatePagePreview,
     generateAllThumbnails,
     reset: resetPdfLoader,
   } = usePdfLoader();
@@ -38,7 +39,7 @@ export function ManualMatchingView() {
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedMatchedSiteId, setSelectedMatchedSiteId] = useState(null);
 
-  const { globalBoxes } = usePdfTemplate();
+  const { globalBoxes, updateBoxes } = usePdfTemplate();
 
   // 검색어를 반영한 남은 현장 필터링 (가나다 순 정렬 추가)
   const filteredAvailableList = useMemo(() => {
@@ -68,23 +69,77 @@ export function ManualMatchingView() {
     return list.sort((a, b) => a.pageNum - b.pageNum);
   }, [pages, siteMaster]);
 
-  // 현재 보여줄 ROI 이미지 판단
-  const activeRoiImage = useMemo(() => {
+  // 모든 매칭 대상 페이지가 완료되었는지 여부
+  const isAllMatched = useMemo(() => {
+    const targetPages = matching.startFromFirstPage ? pages : pages.slice(1);
+    return targetPages.length > 0 && targetPages.every(p => p.status === 'matched');
+  }, [pages, matching.startFromFirstPage]);
+
+  // 현재 미리보기를 보여줄 대상 페이지 인덱스
+  const activePreviewPageIndex = useMemo(() => {
     if (selectedMatchedSiteId !== null) {
       const siteName = siteMaster.find(s => s.id === selectedMatchedSiteId)?.site_name;
       const pg = pages.find(p => p.matchedSite === siteName);
-      return pg?.roiImage || null;
+      return pg ? pg.pageIndex : null;
     }
-    
-    // 미지정 페이지가 하나도 없고 모든 매칭이 끝난 경우
-    const targetPages = matching.startFromFirstPage ? pages : pages.slice(1);
-    const isAllMatched = targetPages.length > 0 && targetPages.every(p => p.status === 'matched');
     if (isAllMatched) {
-      return 'completed';
+      return null;
     }
-    
-    return pages[matching.currentPageIndex]?.roiImage || null;
-  }, [selectedMatchedSiteId, pages, matching.currentPageIndex, matching.startFromFirstPage, siteMaster]);
+    return pages[matching.currentPageIndex] ? matching.currentPageIndex : null;
+  }, [selectedMatchedSiteId, pages, matching.currentPageIndex, isAllMatched, siteMaster]);
+
+  const activePreviewPage = activePreviewPageIndex !== null ? pages[activePreviewPageIndex] : null;
+  const activePreviewImage = activePreviewPage?.previewImage || null;
+
+  // 저장된 현장명 ROI 뷰포트 계산 (locationViewport 우선, 없으면 기존 location 박스 기반 자동 환산)
+  const currentLocationViewport = useMemo(() => {
+    const savedVp = globalBoxes?.locationViewport;
+    if (
+      savedVp &&
+      Number.isFinite(Number(savedVp.xPct)) &&
+      Number.isFinite(Number(savedVp.yPct)) &&
+      Number(savedVp.wPct) > 0 &&
+      Number(savedVp.hPct) > 0
+    ) {
+      return {
+        xPct: Number(savedVp.xPct),
+        yPct: Number(savedVp.yPct),
+        wPct: Number(savedVp.wPct),
+        hPct: Number(savedVp.hPct),
+      };
+    }
+
+    const loc = globalBoxes?.location;
+    if (loc && Number(loc.width) > 0 && Number(loc.height) > 0) {
+      const pageW = activePreviewPage?.viewport?.width || 595.28;
+      const pageH = activePreviewPage?.viewport?.height || 841.89;
+      return {
+        xPct: Math.max(0, ((Number(loc.x) - 6) / pageW) * 100),
+        yPct: Math.max(0, ((Number(loc.y) - 6) / pageH) * 100),
+        wPct: Math.min(100, ((Number(loc.width) + 12) / pageW) * 100),
+        hPct: Math.min(100, Math.max(5.5, ((Number(loc.height) + 16) / pageH) * 100)),
+      };
+    }
+
+    return DEFAULT_LOCATION_VIEWPORT;
+  }, [globalBoxes, activePreviewPage?.viewport?.width, activePreviewPage?.viewport?.height]);
+
+  // 드래그·확대/축소로 변경된 지정 부위를 영구 저장 (다른 페이지 이동 및 앱 재실행 시에도 유지)
+  const handleSaveLocationRegion = useCallback((nextViewport) => {
+    const pageW = activePreviewPage?.viewport?.width || 595.28;
+    const pageH = activePreviewPage?.viewport?.height || 841.89;
+    const syncedLocationBox = {
+      x: Math.round(((nextViewport.xPct / 100) * pageW) * 100) / 100,
+      y: Math.round(((nextViewport.yPct / 100) * pageH) * 100) / 100,
+      width: Math.round(((nextViewport.wPct / 100) * pageW) * 100) / 100,
+      height: Math.round(((nextViewport.hPct / 100) * pageH) * 100) / 100,
+    };
+
+    updateBoxes({
+      locationViewport: nextViewport,
+      location: syncedLocationBox,
+    });
+  }, [activePreviewPage?.viewport?.width, activePreviewPage?.viewport?.height, updateBoxes]);
 
   // 현재 편집 대상 페이지 (지정완료 선택 중이면 해당 페이지, 아니면 현재 작업 대상 페이지)
   const activePageForName = useMemo(() => {
@@ -106,48 +161,42 @@ export function ManualMatchingView() {
   }, [siteMaster, initSiteMaster]);
 
   // =========================================================================
-  // CRITICAL WARNING: ROI 영역 크롭 이미지 자동 생성 (수정 금지)
-  // =========================================================================
-  // 1. generateRoiImage 내에서 이미 setPages를 호출하여 상태를 자동 갱신합니다.
-  // 2. 이 이펙트 내부에서 이중으로 setPages를 호출하는 구조로 절대 수정하지 마십시오.
-  //    (비동기 레이스 컨디션 및 cleanup 타이밍 경합으로 크롭 이미지 생성이 무력화됩니다.)
-  // 3. pages 의존성으로 인해 이펙트가 재실행될 때 cleanup 함수가 진행 중인 크롭
-  //    처리를 차단하지 않도록 이중 업데이트는 엄격히 금지됩니다.
+  // 현재 활성 페이지 및 다음 페이지 고해상도 미리보기 이미지 지연 생성
+  // (generatePagePreview 내부에서 setPages를 1회만 호출하여 레이스 컨디션 방지)
   // =========================================================================
   useEffect(() => {
     let active = true;
-    
-    const loadRoiForCurrentPage = async () => {
-      const index = matching.currentPageIndex;
-      console.log('[ManualMatchingView] loadRoiForCurrentPage 실행 - index:', index, 'pages length:', pages.length);
-      if (pages.length === 0 || !pages[index]) {
-        console.log('[ManualMatchingView] pages가 비어있거나 해당 index의 page가 없습니다.');
-        return;
-      }
-      if (pages[index].roiImage) {
-        console.log('[ManualMatchingView] 이미 ROI 이미지가 존재합니다.');
+
+    const loadPreviewForActivePage = async () => {
+      if (activePreviewPageIndex === null || pages.length === 0 || !pages[activePreviewPageIndex]) {
         return;
       }
 
-      // globalBoxes에서 location(현장명) 박스 정보를 가져오며 없으면 기본 템플릿을 사용합니다.
-      const locationBox = globalBoxes?.location || { x: 229.63, y: 175.04, width: 250, height: 25 };
-      console.log('[ManualMatchingView] ROI 크롭을 시작합니다. locationBox:', locationBox);
-      
-      try {
-        const roiImage = await generateRoiImage(index, locationBox, pages);
-        console.log('[ManualMatchingView] ROI 크롭 완료. roiImage 생성 여부:', !!roiImage, 'active:', active);
-      } catch (err) {
-        console.error('[ManualMatchingView] ROI 이미지 생성 중 예외 발생:', err);
+      if (!pages[activePreviewPageIndex].previewImage) {
+        try {
+          await generatePagePreview(activePreviewPageIndex, pages);
+        } catch (err) {
+          console.error('[ManualMatchingView] 페이지 미리보기 생성 중 예외 발생:', err);
+        }
+      }
+
+      // 다음 페이지 1장을 미리 백그라운드 렌더링하여 페이지 전환 체감 속도 개선
+      const nextIndex = activePreviewPageIndex + 1;
+      if (active && pages[nextIndex] && !pages[nextIndex].previewImage) {
+        try {
+          await generatePagePreview(nextIndex, pages);
+        } catch {
+          // 백그라운드 프리패치 실패는 무시
+        }
       }
     };
-    
-    loadRoiForCurrentPage();
-    
+
+    loadPreviewForActivePage();
+
     return () => {
-      console.log('[ManualMatchingView] loadRoiForCurrentPage cleanup 실행 (active = false)');
       active = false;
     };
-  }, [matching.currentPageIndex, pages, globalBoxes, generateRoiImage]);
+  }, [activePreviewPageIndex, pages, generatePagePreview]);
 
   // PDF 업로드 핸들러
   const handlePdfDrop = async (file) => {
@@ -165,7 +214,9 @@ export function ManualMatchingView() {
             return; // 취소 시 건너뜀 (로드하지 않음)
           }
         }
-      } catch (_) {}
+      } catch {
+        // 중복 검사 실패 시 무시하고 진행
+      }
 
       setPdfFile(file);
       matching.goToPage(0);
@@ -558,52 +609,26 @@ export function ManualMatchingView() {
               <PageThumbnailPanel
                 pages={pages}
                 currentPageIndex={matching.currentPageIndex}
-                onPageClick={matching.goToPage}
+                onPageClick={(idx) => {
+                  setSelectedMatchedSiteId(null);
+                  matching.goToPage(idx);
+                }}
                 startFromFirstPage={matching.startFromFirstPage}
               />
             </div>
 
-            {/* 중앙: 현장명 크롭 이미지 + 미지정 현장 리스트뷰 */}
+            {/* 중앙: 현장명 영역 인터랙티브 미리보기 + 미지정 현장 리스트뷰 */}
             <div style={{ overflow: 'hidden', display: 'flex', flexDirection: 'column', gap: 16 }}>
-              {/* 상단: 현장명 영역 크롭 이미지 */}
-              <div style={{
-                border: '1px solid #e5e7eb',
-                borderRadius: 12,
-                padding: '12px 16px',
-                backgroundColor: '#ffffff',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 8,
-                height: 110,
-                flexShrink: 0,
-                boxShadow: '0 1px 3px 0 rgba(0,0,0,0.05)'
-              }}>
-                <div style={{ fontSize: 12, fontWeight: 700, color: '#4b5563' }}>현장명 영역 (크롭)</div>
-                <div style={{
-                  flex: 1,
-                  backgroundColor: '#f9fafb',
-                  borderRadius: 8,
-                  border: '1px dashed #d1d5db',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  overflow: 'hidden'
-                }}>
-                  {activeRoiImage === 'completed' ? (
-                    <div style={{ fontSize: 13, color: '#10b981', fontWeight: 700, padding: 8, display: 'flex', alignItems: 'center', gap: 6 }}>
-                      <span>🎉 모든 페이지의 현장 지정이 완료되었습니다.</span>
-                    </div>
-                  ) : activeRoiImage ? (
-                    <img
-                      src={activeRoiImage}
-                      alt="현장명 크롭"
-                      style={{ maxHeight: '100%', maxWidth: '100%', objectFit: 'contain' }}
-                    />
-                  ) : (
-                    <div style={{ fontSize: 12, color: '#9ca3af' }}>선택된 페이지의 ROI 이미지 없음</div>
-                  )}
-                </div>
-              </div>
+              {/* 상단: 현장명 영역 인터랙티브 드래그/확대/영구저장 미리보기 */}
+              <CertificateRoiPreview
+                src={activePreviewImage}
+                region={currentLocationViewport}
+                defaultRegion={DEFAULT_LOCATION_VIEWPORT}
+                onRegionSave={handleSaveLocationRegion}
+                loading={activePreviewPageIndex !== null && !activePreviewImage}
+                completed={selectedMatchedSiteId === null && isAllMatched}
+                pageNum={activePreviewPage?.pageNum || null}
+              />
 
               {/* 하단: 미지정 현장 리스트뷰 */}
               <div style={{

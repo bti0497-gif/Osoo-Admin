@@ -3,10 +3,18 @@ import { useState, useCallback, useEffect } from 'react';
 const STORAGE_KEY = 'roi_template';
 const electron = window.electronAPI || window.electron;
 
-// 기본 ROI 템플릿: 현장명(location) 만 포함
+// 기본 ROI 템플릿: 현장명(location) 및 인터랙티브 뷰포트(locationViewport) 포함
 // date / items / results 는 수질 파싱 전용으로 PDF 업로드 기본값에는 불필요
+export const DEFAULT_LOCATION_VIEWPORT = {
+  xPct: 37.5,
+  yPct: 19.6,
+  wPct: 44.0,
+  hPct: 5.5,
+};
+
 const DEFAULT_ROI_TEMPLATE = {
-  location: { x: 229.63, y: 175.04, width: 250, height: 25 }
+  location: { x: 229.63, y: 175.04, width: 250, height: 25 },
+  locationViewport: DEFAULT_LOCATION_VIEWPORT,
 };
 
 /**
@@ -48,16 +56,27 @@ export function usePdfTemplate() {
           localStorage.setItem(STORAGE_KEY, JSON.stringify(result.data));
           console.log('[usePdfTemplate] 템플릿 로드 (파일):', Object.keys(result.data));
         } else {
-          // 파일에 없으면 하드코딩된 기본값 적용
-          setGlobalBoxes(DEFAULT_ROI_TEMPLATE);
-          localStorage.setItem(STORAGE_KEY, JSON.stringify(DEFAULT_ROI_TEMPLATE));
-          console.log('[usePdfTemplate] 템플릿 파일 비어있음 -> 기본 템플릿 세팅');
+          // 파일이 비어 있으면 기존 localStorage 값을 유지하고, 없을 때만 기본 템플릿 세팅
+          let fallbackData = DEFAULT_ROI_TEMPLATE;
+          try {
+            const saved = localStorage.getItem(STORAGE_KEY);
+            if (saved) {
+              const parsed = JSON.parse(saved);
+              if (parsed && Object.keys(parsed).length > 0) {
+                fallbackData = parsed;
+              }
+            }
+          } catch {
+            // localStorage 파싱 실패 시 기본 템플릿 유지
+          }
+          setGlobalBoxes(fallbackData);
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(fallbackData));
+          console.log('[usePdfTemplate] 템플릿 파일 비어있음 -> 기존/기본 템플릿 유지');
         }
         setInitialized(true);
       }, 0);
     }).catch(() => {
       setTimeout(() => {
-        setGlobalBoxes(DEFAULT_ROI_TEMPLATE);
         setInitialized(true);
       }, 0);
     });
@@ -112,13 +131,49 @@ export function usePdfTemplate() {
   }, []);
 
   /**
-   * 특정 필드 박스 설정
+   * 특정 필드 박스 설정 (즉시 localStorage 및 Electron 파일 영구 저장)
    */
   const setBox = useCallback((field, box) => {
-    setGlobalBoxes(prev => ({
-      ...prev,
-      [field]: box,
-    }));
+    setGlobalBoxes(prev => {
+      const next = {
+        ...prev,
+        [field]: box,
+      };
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+      } catch (e) {
+        console.error('[usePdfTemplate] localStorage 저장 실패:', e);
+      }
+      if (electron?.roiSave) {
+        electron.roiSave(next).catch(e =>
+          console.error('[usePdfTemplate] 파일 저장 실패:', e)
+        );
+      }
+      return next;
+    });
+  }, []);
+
+  /**
+   * 여러 필드 박스를 한 번에 업데이트 및 영구 저장
+   */
+  const updateBoxes = useCallback((patch) => {
+    setGlobalBoxes(prev => {
+      const next = {
+        ...prev,
+        ...patch,
+      };
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+      } catch (e) {
+        console.error('[usePdfTemplate] localStorage 저장 실패:', e);
+      }
+      if (electron?.roiSave) {
+        electron.roiSave(next).catch(e =>
+          console.error('[usePdfTemplate] 파일 저장 실패:', e)
+        );
+      }
+      return next;
+    });
   }, []);
 
   /**
@@ -172,6 +227,7 @@ export function usePdfTemplate() {
     saveTemplate,
     clearTemplate,
     setBox,
+    updateBoxes,
     removeBox,
     toggleField,
     loadTemplate,

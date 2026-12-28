@@ -26,6 +26,7 @@ export function usePdfLoader() {
 
   // 비동기 렌더링 상태 지연을 방지하기 위한 최신 pdfDocument 참조
   const pdfDocumentRef = useRef(null);
+  const renderingPreviewPagesRef = useRef(new Set());
 
   /**
    * PDF 파일 로드
@@ -42,6 +43,7 @@ export function usePdfLoader() {
 
       setPdfDocument(pdf);
       pdfDocumentRef.current = pdf;
+      renderingPreviewPagesRef.current.clear();
 
       const totalPages = pdf.numPages;
       setPdfProgress({ current: 0, total: totalPages, percent: 0, message: `PDF 구조 분석 준비 중... (0/${totalPages})` });
@@ -59,6 +61,7 @@ export function usePdfLoader() {
           viewport,
           thumbnail: null, // 나중에 썸네일 생성
           roiImage: null, // 나중에 ROI 이미지 생성
+          previewImage: null, // 인터랙티브 ROI 드래그/확대용 고해상도 전체 페이지 이미지
           matchedSite: null,
           status: 'pending',
         });
@@ -211,6 +214,56 @@ export function usePdfLoader() {
   }, [pdfDocument, pages]);
 
   /**
+   * 인터랙티브 ROI 드래그/확대용 전체 페이지 고해상도 이미지 생성 (지연 캐싱)
+   */
+  const generatePagePreview = useCallback(async (pageIndex, targetPages = null, scale = 2.0) => {
+    const pdf = pdfDocumentRef.current || pdfDocument;
+    if (!pdf) return null;
+
+    const pagesToUse = targetPages || pages;
+    const pageData = pagesToUse[pageIndex];
+    if (!pageData) return null;
+    if (pageData.previewImage) return pageData.previewImage;
+    if (renderingPreviewPagesRef.current.has(pageIndex)) return null;
+
+    renderingPreviewPagesRef.current.add(pageIndex);
+    try {
+      const page = await pdf.getPage(pageData.pageNum);
+      const viewport = page.getViewport({ scale });
+
+      const canvas = document.createElement('canvas');
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return null;
+
+      canvas.width = viewport.width;
+      canvas.height = viewport.height;
+
+      await page.render({ canvasContext: ctx, viewport }).promise;
+
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.86);
+
+      page.cleanup();
+      canvas.width = 0;
+      canvas.height = 0;
+
+      setPages(prev => {
+        if (!prev[pageIndex]) return prev;
+        if (prev[pageIndex].previewImage === dataUrl) return prev;
+        const next = [...prev];
+        next[pageIndex] = { ...next[pageIndex], previewImage: dataUrl };
+        return next;
+      });
+
+      return dataUrl;
+    } catch (err) {
+      console.error('[usePdfLoader] 전체 페이지 미리보기 생성 오류:', err);
+      return null;
+    } finally {
+      renderingPreviewPagesRef.current.delete(pageIndex);
+    }
+  }, [pdfDocument, pages]);
+
+  /**
    * 모든 썸네일 생성
    */
   const generateAllThumbnails = useCallback(async (targetPages = null) => {
@@ -266,6 +319,7 @@ export function usePdfLoader() {
   const reset = useCallback(() => {
     setPdfDocument(null);
     pdfDocumentRef.current = null;
+    renderingPreviewPagesRef.current.clear();
     setPages([]);
     setLoading(false);
     setError(null);
@@ -282,6 +336,7 @@ export function usePdfLoader() {
     loadPdf,
     generateThumbnail,
     generateRoiImage,
+    generatePagePreview,
     generateAllThumbnails,
     reset,
   };
