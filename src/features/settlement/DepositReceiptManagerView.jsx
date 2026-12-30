@@ -6,6 +6,12 @@ import { VendorManagerModal } from './components/VendorManagerModal';
 import { SiteVendorMappingModal } from './components/SiteVendorMappingModal';
 import { getVendorList, fetchVendorList } from './utils/vendorStorage';
 import { DriveDocDownloadModal } from './components/DriveDocDownloadModal';
+import { DepositReceiptZoomPreview } from './components/DepositReceiptZoomPreview';
+import {
+  DEFAULT_DEPOSIT_PREVIEW_REGIONS,
+  loadSavedDepositPreviewRegions,
+  saveDepositPreviewRegions,
+} from './utils/depositPreviewConfig';
 import { apiClient } from '../../core/api/apiClient.js';
 
 export function DepositReceiptManagerView() {
@@ -85,7 +91,8 @@ export function DepositReceiptManagerView() {
             message: `${bankType} 입금표 분할 중... (${pageIndex + 1} / ${pages.length} 페이지)`,
           });
 
-          const pageImage = await generateThumbnail(pageIndex, pages, 150 / 72);
+          // 확대 시 글씨가 선명하게 보이도록 고해상도(240 DPI) 렌더링
+          const pageImage = await generateThumbnail(pageIndex, pages, 240 / 72);
           if (!pageImage) continue;
           for (const roi of pageRois) {
             const imageDataUrl = await cropDepositReceipt(pageImage, roi);
@@ -131,6 +138,20 @@ export function DepositReceiptManagerView() {
   const [splitItems, setSplitItems] = useState([]);
 
   const [selectedIndex, setSelectedIndex] = useState(0);
+
+  // 은행별 확대/이동 위치 영구 저장 상태 (다음 입금표 이동 및 재실행 시 유지)
+  const [previewRegions, setPreviewRegions] = useState(() => loadSavedDepositPreviewRegions());
+
+  const handleSavePreviewRegion = useCallback((bankKey, nextRegion) => {
+    setPreviewRegions((prev) => {
+      const next = {
+        ...prev,
+        [bankKey]: nextRegion,
+      };
+      saveDepositPreviewRegions(next);
+      return next;
+    });
+  }, []);
 
   // 거래처 관리 모달 상태
   const [vendorModalOpen, setVendorModalOpen] = useState(false);
@@ -662,30 +683,18 @@ export function DepositReceiptManagerView() {
           </div>
         </div>
 
-        {/* ── 2열: (상단) 확대 크롭 뷰포트 (110px 고정) + (하단) 남은 현장 리스트 ── */}
+        {/* ── 2열: (상단) 인터랙티브 확대·드래그 미리보기 + (하단) 남은 현장 리스트 ── */}
         <div style={col2Style}>
-          {/* 상단: 확대 크롭 뷰포트 (110px 고정) */}
-          <div style={{ ...cropHeaderViewportStyle, height: '210px' }}>
-            <div style={{ fontSize: '11px', color: '#94a3b8', fontWeight: 700, marginBottom: '4px' }}>
-              🧾 {activeItem?.label || '입금표'} 전체 미리보기
-            </div>
-            <div style={{
-              height: '170px',
-              background: '#f0fdf4',
-              borderRadius: '6px',
-              border: '1px dashed #86efac',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              color: '#15803d',
-              fontWeight: 700,
-              fontSize: '13px'
-            }}>
-              {activeItem?.imageDataUrl ? (
-                <img src={activeItem.imageDataUrl} alt={activeItem.label} style={{ width: '100%', height: '100%', objectFit: 'contain' }} />
-              ) : (activeMatched ? `[매칭 완료: ${activeMatched.siteName} (${activeMatched.vendorName})]` : '입금표 PDF를 선택하세요')}
-            </div>
-          </div>
+          {/* 상단: 확대/드래그 및 은행별 위치 자동 기억 미리보기 */}
+          <DepositReceiptZoomPreview
+            src={activeItem?.imageDataUrl || null}
+            label={activeItem?.label || '입금표'}
+            bankType={activeItem?.bankType || '기업은행'}
+            region={previewRegions[activeItem?.bankType || '기업은행']}
+            defaultRegion={DEFAULT_DEPOSIT_PREVIEW_REGIONS[activeItem?.bankType || '기업은행']}
+            onRegionSave={handleSavePreviewRegion}
+            emptyText={activeMatched ? `[매칭 완료: ${activeMatched.siteName} (${activeMatched.vendorName})]` : '입금표 PDF를 선택하세요'}
+          />
 
           {/* 하단: 남은 현장 리스트 (가나다 사전순 정렬) */}
           <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0 }}>
