@@ -31,7 +31,7 @@ export function usePdfLoader() {
   /**
    * PDF 파일 로드
    */
-  const loadPdf = useCallback(async (file) => {
+  const loadPdf = useCallback(async (file, options = {}) => {
     setLoading(true);
     setError(null);
     setPdfProgress({ current: 0, total: 0, percent: 0, message: 'PDF 파일을 불러오는 중...' });
@@ -53,6 +53,17 @@ export function usePdfLoader() {
       for (let i = 1; i <= totalPages; i++) {
         const page = await pdf.getPage(i);
         const viewport = page.getViewport({ scale: 1.0 });
+        let text = '';
+        let textItems = [];
+        if (options.extractText) {
+          const textContent = await page.getTextContent();
+          textItems = textContent.items.map((item) => ({
+            str: item.str || '',
+            x: item.transform?.[4] || 0,
+            y: item.transform?.[5] || 0,
+          }));
+          text = textItems.map((item) => item.str).join(' ');
+        }
 
         pageData.push({
           id: i,
@@ -64,6 +75,8 @@ export function usePdfLoader() {
           previewImage: null, // 인터랙티브 ROI 드래그/확대용 고해상도 전체 페이지 이미지
           matchedSite: null,
           status: 'pending',
+          text,
+          textItems,
         });
 
         page.cleanup();

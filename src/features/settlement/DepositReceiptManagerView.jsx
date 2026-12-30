@@ -66,31 +66,35 @@ export function DepositReceiptManagerView() {
       setSplitProgress({ show: true, current: 0, total: 1, percent: 5, message: 'PDF 문서 로드 중...' });
 
       try {
-        const pages = await loadPdf(file);
+        const pages = await loadPdf(file, { extractText: true });
         if (!pages?.length) {
           setSplitProgress({ show: false, current: 0, total: 0, percent: 0, message: '' });
           return;
         }
         const nextItems = [];
+        const pageBanks = pages.map((page) => detectDepositBank(page));
         for (let pageIndex = 0; pageIndex < pages.length; pageIndex += 1) {
+          const bankType = pageBanks[pageIndex];
+          const pageRois = bankType === '국민은행' ? KB_DEPOSIT_RECEIPT_ROIS : IBK_DEPOSIT_RECEIPT_ROIS;
           const percent = Math.round(((pageIndex + 1) / pages.length) * 100);
           setSplitProgress({
             show: true,
             current: pageIndex + 1,
             total: pages.length,
             percent,
-            message: `PDF 페이지 4분할 이미지 생성 중... (${pageIndex + 1} / ${pages.length} 페이지)`,
+            message: `${bankType} 입금표 분할 중... (${pageIndex + 1} / ${pages.length} 페이지)`,
           });
 
           const pageImage = await generateThumbnail(pageIndex, pages, 150 / 72);
           if (!pageImage) continue;
-          for (const roi of DEPOSIT_RECEIPT_ROIS) {
+          for (const roi of pageRois) {
             const imageDataUrl = await cropDepositReceipt(pageImage, roi);
             if (imageDataUrl) {
               nextItems.push({
                 id: `receipt-${pageIndex + 1}-${roi.id}`,
                 pageNumber: pageIndex + 1,
                 receiptNumber: roi.id,
+                bankType,
                 label: `${pageIndex + 1}-${roi.id}`,
                 imageDataUrl,
               });
@@ -615,7 +619,7 @@ export function DepositReceiptManagerView() {
                 {pdfFile ? '다른 입금표 PDF 파일로 교체' : '여기에 입금표 PDF 드롭 또는 클릭'}
               </span>
               <span style={{ fontSize: '10px', color: '#64748b', marginTop: '2px' }}>
-                A4 1페이지당 4개 입금표 카드 분할
+              은행 자동 판별 · 기업은행 4줄 / 국민은행 2×2 분할
               </span>
               <input type="file" accept=".pdf" onChange={handlePdfSelect} style={{ display: 'none' }} />
             </label>
@@ -642,6 +646,9 @@ export function DepositReceiptManagerView() {
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                     <span style={{ fontWeight: 800, fontSize: '12px', color: isSelected ? '#15803d' : '#334155' }}>
                       {item.label}
+                    </span>
+                    <span style={{ fontSize: '10px', color: item.bankType === '국민은행' ? '#7c3aed' : '#2563eb', fontWeight: 700 }}>
+                      {item.bankType}
                     </span>
                   </div>
                   {isMatched && (
@@ -1167,12 +1174,35 @@ export function DepositReceiptManagerView() {
   );
 }
 
-const DEPOSIT_RECEIPT_ROIS = [
+const IBK_DEPOSIT_RECEIPT_ROIS = [
   { id: 1, x: 47, y: 94, width: 1146, height: 295 },
   { id: 2, x: 47, y: 496, width: 1146, height: 295 },
   { id: 3, x: 47, y: 898, width: 1146, height: 295 },
   { id: 4, x: 47, y: 1299, width: 1146, height: 295 },
 ];
+
+// 첨부된 국민은행 거래내역 PDF의 A4 2열 × 2단 배치
+const KB_DEPOSIT_RECEIPT_ROIS = [
+  { id: 1, x: 20, y: 32, width: 568, height: 792 },
+  { id: 2, x: 640, y: 32, width: 568, height: 792 },
+  { id: 3, x: 20, y: 900, width: 568, height: 792 },
+  { id: 4, x: 640, y: 900, width: 568, height: 792 },
+];
+
+function detectDepositBank(page = {}) {
+  const normalized = String(page.text || '').replace(/\s+/g, '').toUpperCase();
+  if (normalized.includes('국민은행') || normalized.includes('KB국민')) return '국민은행';
+  if (normalized.includes('기업은행') || normalized.includes('IBK')) return '기업은행';
+  // 일부 은행 PDF는 은행명이 로고 이미지에만 있어 텍스트에 포함되지 않습니다.
+  // 국민은행 양식은 페이지마다 제목이 좌우 두 열에 반복됩니다.
+  const titlePositions = [...new Set(
+    (page.textItems || [])
+      .filter((item) => item.str.includes('거래내역상세보기'))
+      .map((item) => Math.round(item.x / 10) * 10)
+  )];
+  if (titlePositions.length >= 2) return '국민은행';
+  return '기업은행';
+}
 
 function cropDepositReceipt(dataUrl, roi) {
   return new Promise((resolve) => {
