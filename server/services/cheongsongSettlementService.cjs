@@ -28,6 +28,7 @@ const JSZip = require('jszip');
 const { getTemplateFilePath, resolveTemplateFilePath } = require('./settlementService.cjs');
 const { drive, downloadDriveFileBuffer } = require('./driveService.cjs');
 const { getEvidenceCacheDir, ensureSettlementEvidence } = require('./settlementEvidenceSyncService.cjs');
+const { getSiteVendorKeywords, buildVendorPattern } = require('./settlementVendorResolver.cjs');
 
 /**
  * 사용자 바탕화면(OneDrive 포함) 디렉토리 목록 조회
@@ -142,24 +143,29 @@ async function getCheongsongEvidenceStatus(year, month) {
     path.join(desktop, '월정산', '청송마감자료'),
   ].filter((d) => fs.existsSync(d));
 
-  // 3. 4대 계산서 1:1 매칭 (매출/매입 엄격 구분)
+  // 3. 4대 계산서 1:1 매칭 (구글 시트 현장별 거래처 매핑 동적 연동, 매출/매입 엄격 구분)
+  const vendorKw = await getSiteVendorKeywords({ siteName: '청송휴게소(상주방향)' });
+  const chemPat = buildVendorPattern(vendorKw.medicine);
+  const kitPat = buildVendorPattern(vendorKw.kit);
+  const waterPat = buildVendorPattern(vendorKw.water);
+
   // - Pic #2 (위탁관리비계산서): 반드시 매출계산서_ 시작 & 용역비/관리비 매칭
   const salesService = findLocalImageFile(searchDirs, /용역비|관리비/i, { mustStartWith: '매출계산서' })
     || findLocalImageFile(searchDirs, /청송.*(?:용역비|관리비)|(?:용역비|관리비).*청송/i, { mustStartWith: '매출' })
     || findLocalImageFile(searchDirs, /용역비|관리비/i, { mustStartWith: '매출' })
     || findLocalImageFile(searchDirs, /청송.*매출/i, { mustStartWith: '매출' });
 
-  // - Pic #3 (약품비계산서): 매입계산서 (에이치디이앤씨 / 영일과학상사 / 약품) - 매출 제외
-  const chemical = findLocalImageFile(searchDirs, /청송.*(?:에이치디이앤씨|에이치디이엔씨|에이치디|에이치|영일과학상사|영일과학|영일|약품)|(?:에이치디이앤씨|에이치디이엔씨|에이치디|에이치|영일과학상사|영일과학|영일|약품).*청송/i, { excludePattern: /^매출/i })
-    || findLocalImageFile(searchDirs, /에이치디이앤씨|에이치디이엔씨|에이치디|에이치|영일과학상사|영일과학|영일|약품/i, { excludePattern: /^매출/i });
+  // - Pic #3 (약품비계산서): 매입계산서 - 매출 제외
+  const chemical = findLocalImageFile(searchDirs, new RegExp(`청송.*(?:${chemPat})|(?:${chemPat}).*청송`, 'i'), { excludePattern: /^매출/i })
+    || findLocalImageFile(searchDirs, new RegExp(`(?:${chemPat})`, 'i'), { excludePattern: /^매출/i });
 
-  // - Pic #4 (분석키트계산서): 매입계산서 (케이엠 / 분석키트) - 매출 제외
-  const kit = findLocalImageFile(searchDirs, /청송.*(?:케이엠|키트)|(?:케이엠|키트).*청송/i, { excludePattern: /^매출/i })
-    || findLocalImageFile(searchDirs, /케이엠|분석키트계산서/i, { excludePattern: /^매출/i });
+  // - Pic #4 (분석키트계산서): 매입계산서 - 매출 제외
+  const kit = findLocalImageFile(searchDirs, new RegExp(`청송.*(?:${kitPat})|(?:${kitPat}).*청송`, 'i'), { excludePattern: /^매출/i })
+    || findLocalImageFile(searchDirs, new RegExp(`(?:${kitPat})|분석키트계산서`, 'i'), { excludePattern: /^매출/i });
 
-  // - Pic #5 (수질분석비계산서): 매입계산서 (대신 / 수질분석) - 매출 제외
-  const waterQuality = findLocalImageFile(searchDirs, /청송.*(?:대신|수질분석)|(?:대신|수질분석).*청송/i, { excludePattern: /^매출/i })
-    || findLocalImageFile(searchDirs, /대신.*계산서|수질분석계산서/i, { excludePattern: /^매출/i });
+  // - Pic #5 (수질분석비계산서): 매입계산서 - 매출 제외
+  const waterQuality = findLocalImageFile(searchDirs, new RegExp(`청송.*(?:${waterPat})|(?:${waterPat}).*청송`, 'i'), { excludePattern: /^매출/i })
+    || findLocalImageFile(searchDirs, new RegExp(`(?:${waterPat}).*계산서|수질분석계산서`, 'i'), { excludePattern: /^매출/i });
 
   const invoiceMap = {
     salesService: salesService || null,

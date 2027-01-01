@@ -30,6 +30,7 @@ const XLSX = require('xlsx');
 const { resolveTemplateFilePath } = require('./settlementService.cjs');
 const { drive, downloadDriveFileBuffer } = require('./driveService.cjs');
 const { getEvidenceCacheDir, ensureSettlementEvidence } = require('./settlementEvidenceSyncService.cjs');
+const { getSiteVendorKeywords, buildVendorPattern } = require('./settlementVendorResolver.cjs');
 
 const SITE_CONFIG = {
   name: '안동휴게소(부산방향)',
@@ -148,18 +149,24 @@ async function getAndongEvidenceStatus(year, month) {
     searchDirs.push(path.join(d, '월정산', SITE_CONFIG.dirName, targetYm));
   });
 
+  // 구글 시트 현장별 거래처 매핑 동적 연동
+  const vendorKw = await getSiteVendorKeywords({ siteName: SITE_CONFIG.name });
+  const waterPat = buildVendorPattern(vendorKw.water);
+  const kitPat = buildVendorPattern(vendorKw.kit);
+  const chemPat = buildVendorPattern(vendorKw.medicine);
+
   const rawSales = findInvoiceFile(searchDirs, /안동.*용역|용역.*안동/i, { mustStartWith: '매출' })
     || findInvoiceFile(searchDirs, /안동.*용역/i)
     || findInvoiceFile(searchDirs, /안동.*매출|매출.*안동/i);
 
-  const rawWater = findInvoiceFile(searchDirs, /안동.*대신|대신.*안동/i, { excludePattern: /^매출/i })
+  const rawWater = findInvoiceFile(searchDirs, new RegExp(`안동.*(?:${waterPat})|(?:${waterPat}).*안동`, 'i'), { excludePattern: /^매출/i })
     || findInvoiceFile(searchDirs, /안동.*수질분석|수질분석.*안동/i, { excludePattern: /^매출/i });
 
-  const rawKit = findInvoiceFile(searchDirs, /안동.*케이엠|케이엠.*안동/i, { excludePattern: /^매출/i })
+  const rawKit = findInvoiceFile(searchDirs, new RegExp(`안동.*(?:${kitPat})|(?:${kitPat}).*안동`, 'i'), { excludePattern: /^매출/i })
     || findInvoiceFile(searchDirs, /안동.*분석키트|분석키트.*안동|안동.*시약/i, { excludePattern: /^매출/i });
 
-  const rawChem = findInvoiceFile(searchDirs, /안동.*(?:에이치디이앤씨|에이치디이엔씨|에이치디|에이치|영일과학상사|영일과학|영일|약품)|(?:에이치디이앤씨|에이치디이엔씨|에이치디|에이치|영일과학상사|영일과학|영일|약품).*안동/i, { excludePattern: /^매출/i })
-    || findInvoiceFile(searchDirs, /에이치디이앤씨|에이치디이엔씨|에이치디|에이치|영일과학상사|영일과학|영일|약품/i, { excludePattern: /^매출/i });
+  const rawChem = findInvoiceFile(searchDirs, new RegExp(`안동.*(?:${chemPat})|(?:${chemPat}).*안동`, 'i'), { excludePattern: /^매출/i })
+    || findInvoiceFile(searchDirs, new RegExp(`(?:${chemPat})`, 'i'), { excludePattern: /^매출/i });
 
   const invoiceMap = {
     salesService: ensureImageFromInvoice(rawSales),

@@ -33,6 +33,7 @@ const { execFile } = require('child_process');
 const { getTemplateFilePath } = require('./settlementService.cjs');
 const { drive, downloadDriveFileBuffer } = require('./driveService.cjs');
 const { getEvidenceCacheDir, ensureSettlementEvidence } = require('./settlementEvidenceSyncService.cjs');
+const { getSiteVendorKeywords } = require('./settlementVendorResolver.cjs');
 
 /**
  * 사용자 바탕화면(OneDrive 포함) 경로 탐색
@@ -256,12 +257,13 @@ async function getHongcheonEvidenceStatus(year, month, options = {}) {
     }) || null;
   };
 
+  const vendorKw = await getSiteVendorKeywords({ siteName: '홍천휴게소(양양방향)' });
   const invoiceSalesService = findInvoiceByKeywords(['용역비'], true) || invoiceCandidates.find(f => f.includes('용역비')) || null;
   const invoiceSalesSludge  = findInvoiceByKeywords(['슬러지'], true) || invoiceCandidates.find(f => f.includes('슬러지') && (f.includes('매출') || path.basename(f).startsWith('매출'))) || null;
-  const invoiceMedicine     = findInvoiceByKeywords(['에이치디', '에이치', '영일', '약품'], false) || null;
-  const invoiceTest         = findInvoiceByKeywords(['대신', '수질', '자가측정'], false) || null;
-  const invoiceKit          = findInvoiceByKeywords(['케이엠', '키트'], false) || null;
-  const invoiceSludge       = findInvoiceByKeywords(['준명', '슬러지'], false) || null;
+  const invoiceMedicine     = findInvoiceByKeywords(vendorKw.medicine, false) || null;
+  const invoiceTest         = findInvoiceByKeywords(vendorKw.water, false) || null;
+  const invoiceKit          = findInvoiceByKeywords(vendorKw.kit, false) || null;
+  const invoiceSludge       = findInvoiceByKeywords(vendorKw.sludge, false) || null;
 
   // 대표 계산서 (UI 미리보기용)
   const invoice = invoiceSalesService || invoiceSalesSludge || invoiceMedicine || invoiceCandidates[0] || null;

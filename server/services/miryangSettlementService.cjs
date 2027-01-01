@@ -28,6 +28,7 @@ const JSZip = require('jszip');
 const { resolveTemplateFilePath } = require('./settlementService.cjs');
 const { drive, downloadDriveFileBuffer } = require('./driveService.cjs');
 const { getEvidenceCacheDir, ensureSettlementEvidence } = require('./settlementEvidenceSyncService.cjs');
+const { getSiteVendorKeywords, buildVendorPattern } = require('./settlementVendorResolver.cjs');
 
 function findDesktopDirectories() {
   const home = process.env.USERPROFILE || 'C:\\Users\\ASUS';
@@ -125,18 +126,25 @@ async function getMiryangEvidenceStatus(year, month) {
     || findLocalImageFile(searchDirs, /(?:밀양|영남루)/i, { mustStartWith: '매출계산서' })
     || findLocalImageFile(searchDirs, /(?:밀양|영남루).*(?:용역비|관리비)|(?:용역비|관리비).*(?:밀양|영남루)/i, { mustStartWith: '매출' });
 
-  // 2. Pic #3: 약품비계산서 (에이치디이앤씨 / 영일과학상사) - 반드시 (밀양 OR 영남루) & (에이치 OR 영일 OR 약품), 매출 제외
-  const chemical = findLocalImageFile(searchDirs, /(?:밀양|영남루).*(?:에이치디이앤씨|에이치디이엔씨|에이치디|에이치|영일과학상사|영일과학|영일|약품)|(?:에이치디이앤씨|에이치디이엔씨|에이치디|에이치|영일과학상사|영일과학|영일|약품).*(?:밀양|영남루)/i, { excludePattern: /^매출/i })
-    || findLocalImageFile(searchDirs, /에이치디이앤씨|에이치디이엔씨|에이치디|에이치|영일과학상사|영일과학|영일|약품/i, { excludePattern: /^매출/i });
+  // 구글 시트 현장별 거래처 매핑 동적 연동
+  const vendorKw = await getSiteVendorKeywords({ siteName: '밀양영남루휴게소(울산방향)' });
+  const chemPat = buildVendorPattern(vendorKw.medicine);
+  const kitPat = buildVendorPattern(vendorKw.kit);
+  const waterPat = buildVendorPattern(vendorKw.water);
+  const sludgePat = buildVendorPattern(vendorKw.sludge);
 
-  // 3. Pic #4: 분석키트계산서 (케이엠) - 반드시 (밀양 OR 영남루) & (케이엠 OR 키트), 매출 제외
-  const kit = findLocalImageFile(searchDirs, /(?:밀양|영남루).*(?:케이엠|키트)|(?:케이엠|키트).*(?:밀양|영남루)/i, { excludePattern: /^매출/i });
+  // 2. Pic #3: 약품비계산서 - 매출 제외
+  const chemical = findLocalImageFile(searchDirs, new RegExp(`(?:밀양|영남루).*(?:${chemPat})|(?:${chemPat}).*(?:밀양|영남루)`, 'i'), { excludePattern: /^매출/i })
+    || findLocalImageFile(searchDirs, new RegExp(`(?:${chemPat})`, 'i'), { excludePattern: /^매출/i });
 
-  // 4. Pic #5: 수질분석비계산서 (대신) - 반드시 (밀양 OR 영남루) & (대신 OR 수질분석), 매출 제외
-  const waterQuality = findLocalImageFile(searchDirs, /(?:밀양|영남루).*(?:대신|수질분석)|(?:대신|수질분석).*(?:밀양|영남루)/i, { excludePattern: /^매출/i });
+  // 3. Pic #4: 분석키트계산서 - 매출 제외
+  const kit = findLocalImageFile(searchDirs, new RegExp(`(?:밀양|영남루).*(?:${kitPat})|(?:${kitPat}).*(?:밀양|영남루)`, 'i'), { excludePattern: /^매출/i });
 
-  // 5. Pic #6: 슬러지계산서 - 반드시 (밀양 OR 영남루) & (슬러지 OR 분뇨), 매출 제외 (없어도 템플릿 유지)
-  const sludge = findLocalImageFile(searchDirs, /(?:밀양|영남루).*(?:슬러지|분뇨)|(?:슬러지|분뇨).*(?:밀양|영남루)/i, { excludePattern: /^매출/i });
+  // 4. Pic #5: 수질분석비계산서 - 매출 제외
+  const waterQuality = findLocalImageFile(searchDirs, new RegExp(`(?:밀양|영남루).*(?:${waterPat})|(?:${waterPat}).*(?:밀양|영남루)`, 'i'), { excludePattern: /^매출/i });
+
+  // 5. Pic #6: 슬러지계산서 - 매출 제외 (없어도 템플릿 유지)
+  const sludge = findLocalImageFile(searchDirs, new RegExp(`(?:밀양|영남루).*(?:${sludgePat})|(?:${sludgePat}).*(?:밀양|영남루)`, 'i'), { excludePattern: /^매출/i });
 
   const invoiceMap = {
     salesService: salesService || null,

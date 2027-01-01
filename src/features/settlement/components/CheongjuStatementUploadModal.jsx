@@ -586,6 +586,18 @@ export function CheongjuStatementUploadModal({ isOpen, onClose, year, month, onG
                   }}>
                     <CheckCircle size={12} /> 완료
                   </span>
+                ) : loadingStatus ? (
+                  <span style={{
+                    fontSize: '11px',
+                    fontWeight: 700,
+                    color: '#475569',
+                    background: '#f1f5f9',
+                    border: '1px solid #cbd5e1',
+                    padding: '2px 8px',
+                    borderRadius: '999px',
+                  }}>
+                    확인 중...
+                  </span>
                 ) : (
                   <span style={{
                     fontSize: '11px',
@@ -1001,6 +1013,11 @@ export function CheongjuStatementUploadModal({ isOpen, onClose, year, month, onG
               <>
                 <CheckCircle size={16} style={{ color: '#059669' }} />
                 3개 명세서가 모두 준비되었습니다. 청주 정산서 한글파일을 바로 생성할 수 있습니다.
+              </>
+            ) : loadingStatus ? (
+              <>
+                <Loader2 size={16} style={{ color: '#2563eb', animation: 'spin 1s linear infinite' }} />
+                기존에 저장된 명세서를 확인하는 중입니다...
               </>
             ) : (
               <>

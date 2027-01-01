@@ -256,12 +256,17 @@ async function generateCheonanBusanExcelReport({
   });
   const yongyeokImgPath = yongyeokList.find(p => path.basename(p).includes('매출')) || yongyeokList[0] || null;
 
-  // 슬러지: '매출계산서' 최우선 매칭 (정화회/슬러지)
+  // 슬러지: '부패조' 매출계산서는 제외하고 '매출계산서 ... 슬러지' 최우선 매칭 (차선: 정화회)
   const sludgeList = invoiceCandidates.filter(p => {
     const name = path.basename(p);
+    if (name.includes('부패조')) return false;
     return name.includes('천안') && (name.includes('부산') || name.includes('호두')) && (name.includes('슬러지') || name.includes('정화회'));
   });
-  const sludgeImgPath = sludgeList.find(p => path.basename(p).includes('매출')) || sludgeList[0] || null;
+  const sludgeImgPath =
+    sludgeList.find(p => path.basename(p).includes('매출') && path.basename(p).includes('슬러지'))
+    || sludgeList.find(p => path.basename(p).includes('매출'))
+    || sludgeList[0]
+    || null;
 
   // 5. OpenXML(ZIP) 로드 및 직접 조작
   const templateBuf = fs.readFileSync(templatePath);

@@ -31,6 +31,7 @@ const JSZip = require('jszip');
 const { resolveTemplateFilePath } = require('./settlementService.cjs');
 const { drive, downloadDriveFileBuffer } = require('./driveService.cjs');
 const { getEvidenceCacheDir, ensureSettlementEvidence } = require('./settlementEvidenceSyncService.cjs');
+const { getSiteVendorKeywords, buildVendorRegex } = require('./settlementVendorResolver.cjs');
 
 const SITES_CONFIG = {
   seonsan_changwon: {
@@ -227,7 +228,11 @@ async function getSeonsanEvidenceStatus(year, month, direction = 'changwon') {
     searchDirs.push(path.join(d, '월정산', cfg.dirName));
   });
 
-  const chemPats = [/(?:에이치디이앤씨|에이치디이엔씨|에이치디|에이치|영일과학상사|영일과학|영일|약품)/i];
+  // 구글 시트 현장별 거래처 매핑 동적 연동
+  const vendorKw = await getSiteVendorKeywords({ siteId: cfg.siteId, siteName: cfg.name });
+  const chemRe = buildVendorRegex(vendorKw.medicine);
+  const kitRe = buildVendorRegex(vendorKw.kit);
+  const waterRe = buildVendorRegex(vendorKw.water);
 
   // 1. 용역비 계산서 (매출)
   const salesService = findMatchingFile(searchDirs, [/선산/i, new RegExp(dirKey, 'i'), /용역/i], { mustStartWith: '매출' })
@@ -239,33 +244,33 @@ async function getSeonsanEvidenceStatus(year, month, direction = 'changwon') {
     || findMatchingFile(searchDirs, [/입금.*용역|이체.*용역/i]);
 
   // 3. 약품 계산서 (매입)
-  const chemical = findMatchingFile(searchDirs, [/선산/i, new RegExp(dirKey, 'i'), chemPats[0]], { excludePattern: /^매출/i })
+  const chemical = findMatchingFile(searchDirs, [/선산/i, new RegExp(dirKey, 'i'), chemRe], { excludePattern: /^매출/i })
     || findMatchingFile(searchDirs, [/선산/i, new RegExp(dirKey, 'i'), /약품/i], { excludePattern: /^매출/i })
     || findMatchingFile(searchDirs, [/약품계산서/i], { excludePattern: /^매출/i });
 
   // 4. 약품 입금표
-  const chemicalReceipt = findMatchingFile(searchDirs, [/선산/i, new RegExp(dirKey, 'i'), chemPats[0], /입금|이체/i])
-    || findMatchingFile(searchDirs, [/입금표/i, chemPats[0]])
+  const chemicalReceipt = findMatchingFile(searchDirs, [/선산/i, new RegExp(dirKey, 'i'), chemRe, /입금|이체/i])
+    || findMatchingFile(searchDirs, [/입금표/i, chemRe])
     || findMatchingFile(searchDirs, [/선산/i, new RegExp(dirKey, 'i'), /약품.*입금/i]);
 
   // 5. 분석키트 계산서 (매입)
-  const kit = findMatchingFile(searchDirs, [/선산/i, new RegExp(dirKey, 'i'), /케이엠|키트|시약/i], { excludePattern: /^매출/i })
+  const kit = findMatchingFile(searchDirs, [/선산/i, new RegExp(dirKey, 'i'), kitRe], { excludePattern: /^매출/i })
     || findMatchingFile(searchDirs, [/선산/i, new RegExp(dirKey, 'i'), /키트/i], { excludePattern: /^매출/i })
     || findMatchingFile(searchDirs, [/키트계산서|시약계산서/i], { excludePattern: /^매출/i });
 
   // 6. 분석키트 입금표
-  const kitReceipt = findMatchingFile(searchDirs, [/선산/i, new RegExp(dirKey, 'i'), /케이엠|키트|시약/i, /입금|이체/i])
-    || findMatchingFile(searchDirs, [/입금표/i, /케이엠|키트/i])
+  const kitReceipt = findMatchingFile(searchDirs, [/선산/i, new RegExp(dirKey, 'i'), kitRe, /입금|이체/i])
+    || findMatchingFile(searchDirs, [/입금표/i, kitRe])
     || findMatchingFile(searchDirs, [/선산/i, new RegExp(dirKey, 'i'), /키트.*입금/i]);
 
   // 7. 수질분석 계산서 (매입)
-  const waterQuality = findMatchingFile(searchDirs, [/선산/i, new RegExp(dirKey, 'i'), /대신|수질분석|수질/i], { excludePattern: /^매출/i })
+  const waterQuality = findMatchingFile(searchDirs, [/선산/i, new RegExp(dirKey, 'i'), waterRe], { excludePattern: /^매출/i })
     || findMatchingFile(searchDirs, [/선산/i, new RegExp(dirKey, 'i'), /수질/i], { excludePattern: /^매출/i })
     || findMatchingFile(searchDirs, [/수질분석계산서|수질분석게산서/i], { excludePattern: /^매출/i });
 
   // 8. 수질분석 입금표
-  const waterReceipt = findMatchingFile(searchDirs, [/선산/i, new RegExp(dirKey, 'i'), /대신|수질분석|수질/i, /입금|이체/i])
-    || findMatchingFile(searchDirs, [/입금표/i, /대신|수질/i])
+  const waterReceipt = findMatchingFile(searchDirs, [/선산/i, new RegExp(dirKey, 'i'), waterRe, /입금|이체/i])
+    || findMatchingFile(searchDirs, [/입금표/i, waterRe])
     || findMatchingFile(searchDirs, [/선산/i, new RegExp(dirKey, 'i'), /수질.*입금/i]);
 
   // 9~12. 성적서 1~4

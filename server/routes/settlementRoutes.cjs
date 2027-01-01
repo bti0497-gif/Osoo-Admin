@@ -46,6 +46,10 @@ const {
   upsertSiteSettlementVendors,
 } = require('../services/siteSettlementVendorsSheetsService.cjs');
 const {
+  getSiteVendorKeywords,
+  clearVendorResolverCache,
+} = require('../services/settlementVendorResolver.cjs');
+const {
   generateCheongjuHwpReport,
   prewarmHwpEngine,
   isSettlementSeason,
@@ -135,6 +139,7 @@ module.exports = function createSettlementRoutes(db, BASE_DIR, appDataPath) {
   router.post('/site-vendor-mappings', async (req, res) => {
     try {
       const mapping = await upsertSiteSettlementVendors(req.body);
+      clearVendorResolverCache();
       res.json({ success: true, mapping });
     } catch (err) {
       console.error('[settlementRoutes] 현장별 거래처 매핑 등록 오류:', err);
@@ -588,14 +593,33 @@ module.exports = function createSettlementRoutes(db, BASE_DIR, appDataPath) {
       const targetYm = normalizeTargetYm(req.query.targetYm) || `${new Date().getFullYear()}${String(new Date().getMonth() + 1).padStart(2, '0')}`;
       const numYear = parseInt(targetYm.slice(0, 4), 10);
       const numMonth = parseInt(targetYm.slice(4, 6), 10);
-      try {
-        await ensureSettlementEvidence({ siteName: '청주휴게소(서울방향)', year: numYear, month: numMonth, targetYm });
-      } catch (_) {}
-
       const statementsDir = getCheongjuStatementsDir(targetYm);
-      const waterQualityPath = findCheongjuStatementFile(statementsDir, targetYm, ['대신', '대신환경기술']);
-      const kitPath = findCheongjuStatementFile(statementsDir, targetYm, ['케이엠', '케이엠에스']);
-      const chemicalPath = findCheongjuStatementFile(statementsDir, targetYm, ['에이치디이앤씨', '에이치디이엔씨', '에이치디', '에이치', '영일과학상사', '영일']);
+      const cjVendorKw = await getSiteVendorKeywords({ siteName: '청주휴게소(서울방향)' }).catch(() => null);
+      const waterStmtKw = cjVendorKw?.water || ['대신', '대신환경기술'];
+      const kitStmtKw = cjVendorKw?.kit || ['케이엠', '케이엠에스'];
+      const chemStmtKw = cjVendorKw?.medicine || ['에이치디이앤씨', '에이치디이엔씨', '에이치디', '에이치', '영일과학상사', '영일'];
+
+      let waterQualityPath = findCheongjuStatementFile(statementsDir, targetYm, waterStmtKw);
+      let kitPath = findCheongjuStatementFile(statementsDir, targetYm, kitStmtKw);
+      let chemicalPath = findCheongjuStatementFile(statementsDir, targetYm, chemStmtKw);
+      let invoiceWater = findCheongjuInvoiceFile(targetYm, 'waterQuality', waterStmtKw);
+      let invoiceKit = findCheongjuInvoiceFile(targetYm, 'kit', kitStmtKw);
+      let invoiceChem = findCheongjuInvoiceFile(targetYm, 'chemical', chemStmtKw);
+
+      // 로컬에 하나라도 누락된 경우에만 Drive 동기화를 대기하고, 이미 모두 있으면 즉시 응답
+      const hasAllLocalStatements = Boolean(waterQualityPath && kitPath && chemicalPath);
+      const hasAllLocalInvoices = Boolean(invoiceWater && invoiceKit && invoiceChem);
+      if (!hasAllLocalStatements || !hasAllLocalInvoices) {
+        try {
+          await ensureSettlementEvidence({ siteName: '청주휴게소(서울방향)', year: numYear, month: numMonth, targetYm });
+        } catch (_) {}
+        waterQualityPath = findCheongjuStatementFile(statementsDir, targetYm, waterStmtKw);
+        kitPath = findCheongjuStatementFile(statementsDir, targetYm, kitStmtKw);
+        chemicalPath = findCheongjuStatementFile(statementsDir, targetYm, chemStmtKw);
+        invoiceWater = findCheongjuInvoiceFile(targetYm, 'waterQuality', waterStmtKw);
+        invoiceKit = findCheongjuInvoiceFile(targetYm, 'kit', kitStmtKw);
+        invoiceChem = findCheongjuInvoiceFile(targetYm, 'chemical', chemStmtKw);
+      }
 
       const statements = {
         waterQuality: waterQualityPath ? { exists: true, fileName: path.basename(waterQualityPath), path: waterQualityPath } : { exists: false },
@@ -603,9 +627,6 @@ module.exports = function createSettlementRoutes(db, BASE_DIR, appDataPath) {
         chemical: chemicalPath ? { exists: true, fileName: path.basename(chemicalPath), path: chemicalPath } : { exists: false },
       };
 
-      const invoiceWater = findCheongjuInvoiceFile(targetYm, 'waterQuality');
-      const invoiceKit = findCheongjuInvoiceFile(targetYm, 'kit');
-      const invoiceChem = findCheongjuInvoiceFile(targetYm, 'chemical');
       const invoices = {
         waterQuality: invoiceWater ? { exists: true, fileName: invoiceWater.fileName } : { exists: false },
         kit: invoiceKit ? { exists: true, fileName: invoiceKit.fileName } : { exists: false },

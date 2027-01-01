@@ -7,9 +7,71 @@ const { execFile, execFileSync } = require('child_process');
 const sharp = require('sharp');
 
 const { getMonthlyReportData, transformToReportData } = require('./monthlyReportService.cjs');
-const { drive, downloadDriveFileBuffer } = require('./driveService.cjs');
+const { drive, isDriveConfigured, downloadDriveFileBuffer } = require('./driveService.cjs');
 const { getTemplateFilePath } = require('./settlementService.cjs');
 const { getEvidenceCacheDir, ensureSettlementEvidence } = require('./settlementEvidenceSyncService.cjs');
+const { getMonthlyPhotoSummary } = require('./photoExportService.cjs');
+const { getSiteVendorKeywords, findAllByKeywords } = require('./settlementVendorResolver.cjs');
+
+function getSafeTempDir() {
+  const candidates = [
+    process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'Temp') : null,
+    os.tmpdir(),
+  ].filter(Boolean);
+  for (const dir of candidates) {
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.accessSync(dir, fs.constants.W_OK);
+      return dir;
+    } catch (_) {}
+  }
+  return os.tmpdir();
+}
+
+/**
+ * Google Drive 구조화 사진 폴더에서 죽암(서울/부산) 슬러지·청소필증·약품입고 사진 자동 확보
+ */
+async function ensureJukamSitePhotosFromDrive(direction = '서울', year, month, photoBaseDir) {
+  if (!isDriveConfigured() || !photoBaseDir) return;
+  const siteName = direction === '서울' ? '죽암휴게소(서울방향)' : '죽암휴게소(부산방향)';
+  try {
+    const summary = await getMonthlyPhotoSummary({ siteName, year, month });
+    const groups = [
+      { subDir: '2_슬러지사진', files: summary?.sludgePhotos?.files || [] },
+      { subDir: '3_청소필증', files: summary?.cleaningCertificates?.files || [] },
+      { subDir: '4_약품입고', files: summary?.medicineInPhotos?.files || [] },
+    ];
+
+    for (const g of groups) {
+      if (!g.files.length) continue;
+      const destDir = path.join(photoBaseDir, g.subDir);
+      try { fs.mkdirSync(destDir, { recursive: true }); } catch (_) {}
+
+      for (const item of g.files) {
+        if (!item?.driveFileId) continue;
+        let fileName = item.name || `${item.date || `${year}-${String(month).padStart(2, '0')}`}_${g.subDir}.jpg`;
+        // 서울/부산 공유 폴더 충돌 방지: 파일명에 죽암+방향이 없으면 자동 접두사 추가
+        if (!fileName.includes('죽암') || !fileName.includes(direction)) {
+          fileName = `${siteName}_${fileName}`;
+        }
+        const destPath = path.join(destDir, fileName);
+        if (fs.existsSync(destPath) && fs.statSync(destPath).size > 0) continue;
+
+        try {
+          const buf = await downloadDriveFileBuffer(item.driveFileId);
+          if (buf && buf.length > 0) {
+            fs.writeFileSync(destPath, buf);
+            console.log(`[jukamSettlementService] Drive 사진 다운로드 완료 (${direction}/${g.subDir}): ${fileName}`);
+          }
+        } catch (dlErr) {
+          console.warn(`[jukamSettlementService] Drive 사진 다운로드 실패 (${fileName}):`, dlErr.message);
+        }
+      }
+    }
+  } catch (err) {
+    console.warn(`[jukamSettlementService] Drive 현장사진 조회 실패 (${siteName}):`, err.message);
+  }
+}
 
 // 죽암휴게소(부산방향) 구글 시트 / BigQuery 표준 현장 ID
 const JUKAM_BUSAN_SITE_ID = 'fdd44211-5162-4494-838d-fb5f5d6bed69';
@@ -408,7 +470,7 @@ async function generateJukamBusanExcelReport({
   const finalReportPath = outputPath || path.join(defaultOutputDir, finalReportFileName);
 
   // 3. 임시 작업 파일 생성
-  const tempDir = os.tmpdir();
+  const tempDir = getSafeTempDir();
   const tempWorkingPath = path.join(tempDir, `jukam_busan_${Date.now()}_${Math.random().toString(36).substring(7)}.xls`);
   fs.copyFileSync(templatePath, tempWorkingPath);
 
@@ -516,18 +578,22 @@ async function generateJukamBusanExcelReport({
     return list;
   };
 
+  // Drive 구조화 사진 폴더에서 죽암(부산) 슬러지·청소필증·약품입고 사진 자동 확보
+  await ensureJukamSitePhotosFromDrive('부산', year, month, defaultOutputDir);
+
   const sludgePhotoDirs = settlementPhotoDirs.flatMap(d => [path.join(d, '2_슬러지사진'), d]);
   const cleanCertPhotoDirs = settlementPhotoDirs.flatMap(d => [path.join(d, '3_청소필증'), d]);
   const chemPhotoDirs = settlementPhotoDirs.flatMap(d => [path.join(d, '4_약품입고'), d]);
 
-  // 증빙 이미지 탐색
+  // 증빙 이미지 탐색 (구글 시트 현장별 거래처 매핑 동적 연동)
+  const vendorKw = await getSiteVendorKeywords({ siteId: JUKAM_BUSAN_SITE_ID, siteName: '죽암휴게소(부산방향)' });
   const invMgmt = findImages(invoiceDirs, '용역비').concat(findImages(invoiceDirs, '매출계산서'));
-  const invWater = findImages(invoiceDirs, '대신');
-  const depWater = findImages(depositDirs, '대신');
-  const invKit = findImages(invoiceDirs, '케이엠');
-  const depKit = findImages(depositDirs, '케이엠');
-  const invChem = findImages(invoiceDirs, '에이치');
-  const depChem = findImages(depositDirs, '에이치');
+  const invWater = findAllByKeywords(vendorKw.water, (kw) => findImages(invoiceDirs, kw));
+  const depWater = findAllByKeywords(vendorKw.water, (kw) => findImages(depositDirs, kw));
+  const invKit = findAllByKeywords(vendorKw.kit, (kw) => findImages(invoiceDirs, kw));
+  const depKit = findAllByKeywords(vendorKw.kit, (kw) => findImages(depositDirs, kw));
+  const invChem = findAllByKeywords(vendorKw.medicine, (kw) => findImages(invoiceDirs, kw));
+  const depChem = findAllByKeywords(vendorKw.medicine, (kw) => findImages(depositDirs, kw));
 
   // 시험성적서 4장 (Drive 연동 및 임시 캐시 디렉토리)
   let certImages = await ensureJukamCertificatesFromDrive('부산', year, month);
@@ -554,7 +620,7 @@ async function generateJukamBusanExcelReport({
   );
 
   // 청소필증 탐색: 파일명에 '필증' or '청소' or '수거' 포함, '슬러지반출'/'슬러지 처리' 배제
-  const rawCleanCerts = findImages(cleanCertPhotoDirs, '', '부산');
+  const rawCleanCerts = findImages(cleanCertPhotoDirs, '', '부산').sort();
   const cleanCerts = rawCleanCerts.filter(f => {
     const base = path.basename(f).toLowerCase();
     const hasCert = base.includes('필증') || base.includes('청소') || base.includes('수거');
@@ -563,7 +629,7 @@ async function generateJukamBusanExcelReport({
   });
 
   // 슬러지 반출사진 탐색: 파일명에 '슬러지' or '반출' 포함, '필증'/'청소' 배제
-  const rawSludgePhotos = findImages(sludgePhotoDirs, '', '부산');
+  const rawSludgePhotos = findImages(sludgePhotoDirs, '', '부산').sort();
   const sludgePhotos = rawSludgePhotos.filter(f => {
     const base = path.basename(f).toLowerCase();
     const hasSludge = base.includes('슬러지') || base.includes('반출');
@@ -582,25 +648,50 @@ async function generateJukamBusanExcelReport({
     return null;
   }
 
-  // 슬러지 텍스트 라벨 결정
+  // 슬러지 텍스트 라벨 결정 (사진이 아직 Drive에 없더라도 월간운영일지 반출일이 있으면 날짜 라벨 선기입)
   const dateFromCert1 = extractDateFromFilename(path.basename(cleanCerts[0] || ''));
   const dateFromPhoto1 = extractDateFromFilename(path.basename(sludgePhotos[0] || ''));
-  const event1Date = sludgeEvents[0]?.mDotDd || dateFromCert1 || dateFromPhoto1 || null;
-
   const dateFromCert2 = extractDateFromFilename(path.basename(cleanCerts[1] || ''));
   const dateFromPhoto2 = extractDateFromFilename(path.basename(sludgePhotos[1] || ''));
-  const hasEvent2 = (cleanCerts.length >= 2 || sludgePhotos.length >= 2 || sludgeEvents.length >= 2);
-  // 월간운영일지(sludgeEvents)에 반출일 데이터가 1개 있고 반출 사진이 2장인 경우(당일 2회 반출),
-  // 두 번째 사진의 실제 반출일도 sludgeEvents[0].mDotDd이므로 아래 순서로 결정
-  const event2Date = hasEvent2
-    ? (sludgeEvents[1]?.mDotDd || sludgeEvents[0]?.mDotDd || dateFromCert2 || dateFromPhoto2 || null)
-    : null;
 
-  // 각 칸의 캡션 라벨은 해당 칸에 실제 이미지가 존재할 때만 텍스트를 넣고, 이미지가 없는 칸은 빈 문자열("")로 비움
-  const cleanCert1Text = cleanCerts[0] ? (event1Date ? `슬러지 수거필증(${event1Date})` : '슬러지 수거필증') : '';
-  const sludgePhoto1Text = sludgePhotos[0] ? (event1Date ? `슬러지 처리 사진(${event1Date})` : '슬러지 처리 사진') : '';
-  const cleanCert2Text = cleanCerts[1] ? (event2Date ? `슬러지 수거필증(${event2Date})` : '슬러지 수거필증') : '';
-  const sludgePhoto2Text = sludgePhotos[1] ? (event2Date ? `슬러지 처리 사진(${event2Date})` : '슬러지 처리 사진') : '';
+  let event1Date = null;
+  let event2Date = null;
+  if (sludgeEvents.length >= 3) {
+    // 3회 이상 반출 시: 1칸에 앞선 날짜들(예: 2.05, 2.09), 2칸에 나머지 날짜(예: 2.23)
+    const splitIdx = Math.ceil(sludgeEvents.length / 2);
+    event1Date = sludgeEvents.slice(0, splitIdx).map(e => e.mDotDd).join(', ');
+    event2Date = sludgeEvents.slice(splitIdx).map(e => e.mDotDd).join(', ');
+  } else {
+    event1Date = sludgeEvents[0]?.mDotDd || dateFromCert1 || dateFromPhoto1 || null;
+    const hasEvent2 = (cleanCerts.length >= 2 || sludgePhotos.length >= 2 || sludgeEvents.length >= 2);
+    // 월간운영일지(sludgeEvents)에 반출일 데이터가 1개 있고 반출 사진이 2장인 경우(당일 2회 반출),
+    // 두 번째 사진의 실제 반출일도 sludgeEvents[0].mDotDd이므로 아래 순서로 결정
+    event2Date = hasEvent2
+      ? (sludgeEvents[1]?.mDotDd || sludgeEvents[0]?.mDotDd || dateFromCert2 || dateFromPhoto2 || null)
+      : null;
+  }
+
+  // 사진이 아직 등록되지 않았더라도 월간운영일지 반출 내역이 있으면 날짜 라벨을 미리 기입
+  const showSlot1Cert = Boolean(cleanCerts[0] || sludgeEvents.length >= 1);
+  const showSlot1Photo = Boolean(sludgePhotos[0] || sludgeEvents.length >= 1);
+  const showSlot2Cert = Boolean(cleanCerts[1] || sludgeEvents.length >= 2);
+  const showSlot2Photo = Boolean(sludgePhotos[1] || sludgeEvents.length >= 2);
+
+  const cleanCert1Text = showSlot1Cert ? (event1Date ? `슬러지 수거필증(${event1Date})` : '슬러지 수거필증') : '';
+  const sludgePhoto1Text = showSlot1Photo ? (event1Date ? `슬러지 처리 사진(${event1Date})` : '슬러지 처리 사진') : '';
+  const cleanCert2Text = showSlot2Cert ? (event2Date ? `슬러지 수거필증(${event2Date})` : '슬러지 수거필증') : '';
+  const sludgePhoto2Text = showSlot2Photo ? (event2Date ? `슬러지 처리 사진(${event2Date})` : '슬러지 처리 사진') : '';
+
+  console.log('[jukamSettlementService] 죽암(부산) 증빙 매칭 결과:', {
+    waterInvoice: invWater[0] ? path.basename(invWater[0]) : null,
+    waterDeposit: depWater[0] ? path.basename(depWater[0]) : null,
+    cleanCert1: cleanCerts[0] ? path.basename(cleanCerts[0]) : null,
+    sludgePhoto1: sludgePhotos[0] ? path.basename(sludgePhotos[0]) : null,
+    cleanCert1Text,
+    sludgePhoto1Text,
+    cleanCert2Text,
+    sludgePhoto2Text,
+  });
 
   const photoPayload = {
     salesInvoice: invMgmt[0] || null,
@@ -1063,7 +1154,7 @@ try {
     execFile(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-STA', '-File', tempScriptPath],
-      { windowsHide: true, maxBuffer: 20 * 1024 * 1024 },
+      { windowsHide: true, maxBuffer: 20 * 1024 * 1024, env: { ...process.env, TEMP: tempDir, TMP: tempDir } },
       (error, stdout, stderr) => {
         if (fs.existsSync(logPath)) {
           const logContent = fs.readFileSync(logPath, 'utf8');
@@ -1232,7 +1323,7 @@ async function generateJukamSeoulExcelReport({
   const finalReportPath = outputPath || path.join(defaultOutputDir, finalReportFileName);
 
   // 3. 임시 작업 파일 생성
-  const tempDir = os.tmpdir();
+  const tempDir = getSafeTempDir();
   const tempWorkingPath = path.join(tempDir, `jukam_seoul_${Date.now()}_${Math.random().toString(36).substring(7)}.xls`);
   fs.copyFileSync(templatePath, tempWorkingPath);
 
@@ -1283,10 +1374,13 @@ async function generateJukamSeoulExcelReport({
   const certDirs = [getEvidenceCacheDir('성적서', targetYm)];
 
   const photoBase = path.join(desktopDirs[0] || path.join(os.homedir(), '바탕 화면'), '월정산', '죽암마감자료', targetYm);
+  // Drive 구조화 사진 폴더에서 죽암(서울) 슬러지·청소필증·약품입고 사진 자동 확보
+  await ensureJukamSitePhotosFromDrive('서울', year, month, photoBase);
+
   const expPhotoDirs = [path.join(photoBase, '1_실험사진')];
-  const sludgePhotoDirs = [path.join(photoBase, '2_슬러지사진')];
-  const cleanCertPhotoDirs = [path.join(photoBase, '3_청소필증')];
-  const chemPhotoDirs = [path.join(photoBase, '4_약품입고')];
+  const sludgePhotoDirs = [path.join(photoBase, '2_슬러지사진'), photoBase];
+  const cleanCertPhotoDirs = [path.join(photoBase, '3_청소필증'), photoBase];
+  const chemPhotoDirs = [path.join(photoBase, '4_약품입고'), photoBase];
 
   const isJukamSeoulFile = (filename) => {
     const lower = filename.toLowerCase();
@@ -1325,14 +1419,15 @@ async function generateJukamSeoulExcelReport({
     return list;
   };
 
-  // 계산서 및 입금표 탐색
+  // 계산서 및 입금표 탐색 (구글 시트 현장별 거래처 매핑 동적 연동)
+  const vendorKw = await getSiteVendorKeywords({ siteId: JUKAM_SEOUL_SITE_ID, siteName: '죽암휴게소(서울방향)' });
   const invMgmt = findImages(invoiceDirs, '용역비').concat(findImages(invoiceDirs, '매출계산서'));
-  const invWater = findImages(invoiceDirs, '대신');
-  const depWater = findImages(depositDirs, '대신');
-  const invKit = findImages(invoiceDirs, '케이엠');
-  const depKit = findImages(depositDirs, '케이엠');
-  const invChem = findImages(invoiceDirs, '에이치');
-  const depChem = findImages(depositDirs, '에이치');
+  const invWater = findAllByKeywords(vendorKw.water, (kw) => findImages(invoiceDirs, kw));
+  const depWater = findAllByKeywords(vendorKw.water, (kw) => findImages(depositDirs, kw));
+  const invKit = findAllByKeywords(vendorKw.kit, (kw) => findImages(invoiceDirs, kw));
+  const depKit = findAllByKeywords(vendorKw.kit, (kw) => findImages(depositDirs, kw));
+  const invChem = findAllByKeywords(vendorKw.medicine, (kw) => findImages(invoiceDirs, kw));
+  const depChem = findAllByKeywords(vendorKw.medicine, (kw) => findImages(depositDirs, kw));
 
   // 성적서 4장 확보 (Drive 자동 연동 및 임시 캐시 디렉토리)
   let certImages = await ensureJukamCertificatesFromDrive('서울', year, month);
@@ -1356,7 +1451,7 @@ async function generateJukamSeoulExcelReport({
   );
 
   // 슬러지 필증 및 반출사진
-  const rawCleanCerts = findImages(cleanCertPhotoDirs);
+  const rawCleanCerts = findImages(cleanCertPhotoDirs).sort();
   const cleanCerts = rawCleanCerts.filter(f => {
     const base = path.basename(f).toLowerCase();
     const hasCert = base.includes('필증') || base.includes('청소') || base.includes('수거');
@@ -1364,12 +1459,19 @@ async function generateJukamSeoulExcelReport({
     return hasCert && !isSludgeAction;
   });
 
-  const rawSludgePhotos = findImages(sludgePhotoDirs);
+  const rawSludgePhotos = findImages(sludgePhotoDirs).sort();
   const sludgePhotos = rawSludgePhotos.filter(f => {
     const base = path.basename(f).toLowerCase();
     const hasSludge = base.includes('슬러지') || base.includes('반출');
     const hasCert = base.includes('필증') || base.includes('청소');
     return hasSludge && !hasCert;
+  });
+
+  console.log(`[jukamSettlementService] 죽암(서울) 증빙 매칭 결과:`, {
+    waterInvoice: invWater[0] ? path.basename(invWater[0]) : null,
+    waterDeposit: depWater[0] ? path.basename(depWater[0]) : null,
+    cleanCert: cleanCerts[0] ? path.basename(cleanCerts[0]) : null,
+    sludgePhoto: sludgePhotos[0] ? path.basename(sludgePhotos[0]) : null,
   });
 
   const photoPayload = {
@@ -1756,7 +1858,7 @@ try {
     execFile(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-STA', '-File', tempScriptPath],
-      { windowsHide: true, maxBuffer: 20 * 1024 * 1024 },
+      { windowsHide: true, maxBuffer: 20 * 1024 * 1024, env: { ...process.env, TEMP: tempDir, TMP: tempDir } },
       (error, stdout, stderr) => {
         if (fs.existsSync(logPath)) {
           const logContent = fs.readFileSync(logPath, 'utf8');

@@ -24,6 +24,7 @@ const {
   listFilesFolder,
   downloadDriveFileBuffer,
 } = require('./driveService.cjs');
+const { getMonthlyPhotoSummary } = require('./photoExportService.cjs');
 
 const DIRECTION_KEYWORDS = [
   '서울', '부산', '상행', '하행', '순천', '춘천', '양양',
@@ -470,13 +471,16 @@ async function ensureSettlementEvidence({ siteName, year, month, targetYm: expli
       console.warn('[evidenceSync] 성적서 폴더 동기화 경고:', certFolderErr.message);
     }
 
-    // 2. Google Drive 파일 검색 쿼리 (현장 키워드 기반 일괄 탐색)
+    // 2. Google Drive 파일 검색 쿼리 (현장 키워드 + 해당 연월 기반 탐색 — 과거 연월 파일로 인한 pageSize 누락 방지)
     if (siteTokens.stem) {
-      const query = `name contains '${siteTokens.stem}' and trashed = false`;
+      const mm = String(numMonth).padStart(2, '0');
+      const monthQueryClause = `(name contains '${targetYm}' or name contains '${numYear}-${mm}' or name contains '${numYear}.${mm}' or name contains '${numYear}_${mm}')`;
+      const query = `name contains '${siteTokens.stem}' and ${monthQueryClause} and trashed = false`;
       const searchRes = await drive.files.list({
         q: query,
         fields: 'files(id, name, mimeType, size)',
-        pageSize: 150,
+        pageSize: 200,
+        orderBy: 'modifiedTime desc',
         supportsAllDrives: true,
         includeItemsFromAllDrives: true,
       });
@@ -490,6 +494,50 @@ async function ensureSettlementEvidence({ siteName, year, month, targetYm: expli
       for (const f of matchedFiles) {
         const ok = await processEvidenceDriveFile(f);
         if (ok) syncedCount++;
+      }
+    }
+
+    // 2-1. 현장별 Google Drive 구조화 사진 폴더(슬러지/청소필증/약품입고/키트입고/실험사진) 직접 동기화
+    //      (전체 검색 쿼리 제한과 무관하게 현장 사진 폴더에서 100% 누락 없이 확보)
+    if (siteName && localDirs.photo) {
+      try {
+        const photoSummary = await getMonthlyPhotoSummary({
+          siteName,
+          year: numYear,
+          month: numMonth,
+        });
+
+        const structuredGroups = [
+          { files: photoSummary?.sludgePhotos?.files || [], targetDir: localDirs.photoSludge },
+          { files: photoSummary?.cleaningCertificates?.files || [], targetDir: localDirs.photoClean },
+          { files: photoSummary?.medicineInPhotos?.files || [], targetDir: localDirs.photoChemical },
+          { files: photoSummary?.kitInPhotos?.files || [], targetDir: localDirs.photoKit },
+        ];
+
+        for (const group of structuredGroups) {
+          if (!group.targetDir) continue;
+          for (const item of group.files) {
+            if (!item || !item.driveFileId) continue;
+            const safeName = item.name || `${item.date || targetYm}_${item.driveFileId}.jpg`;
+            const targetSubPath = path.join(group.targetDir, safeName);
+            const downloaded = await safeDownloadFile(item.driveFileId, targetSubPath, false);
+            if (downloaded) {
+              syncedCount++;
+              safeCopyFile(downloaded, path.join(localDirs.photo, safeName), false);
+              safeCopyFile(downloaded, path.join(localDirs.settlementPhoto, safeName), false);
+            }
+          }
+        }
+
+        if (photoSummary?.testPhotos?.files?.length) {
+          for (const item of photoSummary.testPhotos.files) {
+            if (item?.driveFileId && item?.name) {
+              waterAnalysisCandidates.push({ id: item.driveFileId, name: item.name, mimeType: 'image/jpeg' });
+            }
+          }
+        }
+      } catch (photoSyncErr) {
+        console.warn(`[evidenceSync] [${siteName}] 구조화 현장사진 폴더 동기화 경고:`, photoSyncErr.message);
       }
     }
 

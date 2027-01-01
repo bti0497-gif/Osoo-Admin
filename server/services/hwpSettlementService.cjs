@@ -29,6 +29,7 @@ function getSafeTempDir() {
   return os.tmpdir();
 }
 const { ensureSettlementEvidence, getEvidenceCacheDir } = require('./settlementEvidenceSyncService.cjs');
+const { getSiteVendorKeywords, findAllByKeywords } = require('./settlementVendorResolver.cjs');
 
 /**
  * 5가지 약품 입고 사진을 가로 규격(80.3mm)에 맞추고 세로를 5등분하여
@@ -477,8 +478,12 @@ async function generateCheongjuHwpReport({
   // ★ 관리비는 입금증은 제외하고 매출계산서(용역비)만 삽입
   // ★ 키트 사진은 원본 템플릿의 기존 사진을 유지하므로 바인딩 목록에서 제외
   const { selectSingleEvidence } = require('./cheongjuEvidenceSelection.cjs');
-  const selectStatement = (explicit, vendor, label) => selectSingleEvidence(
-    explicit ? [explicit] : findFiles(stmtDirs, vendor, true), `명세서_${targetYm}_`, label);
+  const vendorKw = await getSiteVendorKeywords({ siteName: '청주휴게소(서울방향)' });
+  const selectStatement = (explicit, keywords, label) => selectSingleEvidence(
+    explicit ? [explicit] : findAllByKeywords(Array.isArray(keywords) ? keywords : [keywords], (kw) => findFiles(stmtDirs, kw, true)),
+    `명세서_${targetYm}_`,
+    label
+  );
   const bindingTasks = [
 
     // 0. 관리비(용역비) 매출 세금계산서
@@ -496,7 +501,7 @@ async function generateCheongjuHwpReport({
       fields: ['수질검사명세서'],
       bookmarks: ['수질검사명세서', '수질명세서', '수질검사_거래명세서', 'water_quality_statement'],
       keywords: ['수질검사(거래명세서)', '수질검사명세서', '수질(거래명세서)'],
-      files: selectStatement(statementFiles.waterQuality, '대신', '수질검사명세서'),
+      files: selectStatement(statementFiles.waterQuality, vendorKw.water, '수질검사명세서'),
       isCertGrid: false, isVertical: false,
       imgWidthMm: 80.3, imgHeightMm: 51.6   // 8.03cm × 5.16cm
     },
@@ -504,7 +509,7 @@ async function generateCheongjuHwpReport({
       fields: ['수질검사계산서'],
       bookmarks: ['수질검사계산서', '수질계산서', '수질검사_세금계산서', 'water_quality_invoice'],
       keywords: ['수질검사(세금계산서)', '수질(세금계산서)'],
-      files: mergeUnique(findFiles(invoiceDirs, '대신', true), findFiles(invoiceDirs, '지오', true), findFiles(invoiceDirs, '이오', true)),
+      files: findAllByKeywords(vendorKw.water, (kw) => findFiles(invoiceDirs, kw, true)),
       isCertGrid: false, isVertical: false,
       imgWidthMm: 80.3, imgHeightMm: 51.6
     },
@@ -512,7 +517,7 @@ async function generateCheongjuHwpReport({
       fields: ['수질검사입금표'],
       bookmarks: ['수질검사입금표', '수질입금표', '수질검사_입금증', 'water_quality_deposit'],
       keywords: ['수질검사(입금증)', '수질검사입금표', '수질(입금증)'],
-      files: mergeUnique(findFiles(depositDirs, '대신', true), findFiles(depositDirs, '지오', true), findFiles(depositDirs, '이오', true)),
+      files: findAllByKeywords(vendorKw.water, (kw) => findFiles(depositDirs, kw, true)),
       isCertGrid: false, isVertical: false,
       imgWidthMm: 80.3, imgHeightMm: 28.0   // 8.03cm × 2.8cm
     },
@@ -531,7 +536,7 @@ async function generateCheongjuHwpReport({
       fields: ['키트명세서'],
       bookmarks: ['키트명세서', '키트_거래명세서', '키트거래명세서', 'kit_statement'],
       keywords: ['수질분석 키트 구입(거래명세서)', '키트(거래명세서)'],
-      files: selectStatement(statementFiles.kit, '케이엠', '키트명세서'),
+      files: selectStatement(statementFiles.kit, vendorKw.kit, '키트명세서'),
       isCertGrid: false, isVertical: false,
       imgWidthMm: 80.3, imgHeightMm: 51.6
     },
@@ -539,7 +544,7 @@ async function generateCheongjuHwpReport({
       fields: ['키트계산서'],
       bookmarks: ['키트계산서', '키트_세금계산서', 'kit_invoice'],
       keywords: ['수질분석 키트 구입(세금계산서)', '키트계산서', '키트(세금계산서)'],
-      files: findFiles(invoiceDirs, '케이엠', true),
+      files: findAllByKeywords(vendorKw.kit, (kw) => findFiles(invoiceDirs, kw, true)),
       isCertGrid: false, isVertical: false,
       imgWidthMm: 80.3, imgHeightMm: 51.6
     },
@@ -547,7 +552,7 @@ async function generateCheongjuHwpReport({
       fields: ['키트입금표'],
       bookmarks: ['키트입금표', '키트_입금증', 'kit_deposit'],
       keywords: ['수질분석 키트 구입(입금증)', '키트(입금증)'],
-      files: findFiles(depositDirs, '케이엠', true),
+      files: findAllByKeywords(vendorKw.kit, (kw) => findFiles(depositDirs, kw, true)),
       isCertGrid: false, isVertical: false,
       imgWidthMm: 80.3, imgHeightMm: 28.0
     },
@@ -557,7 +562,7 @@ async function generateCheongjuHwpReport({
       fields: ['약품명세서'],
       bookmarks: ['약품명세서', '약품_거래명세서', '약품거래명세서', '약품비_거래명세서', 'chemical_statement'],
       keywords: ['약품비(거래명세서)', '약품명세서', '약품(거래명세서)'],
-      files: selectStatement(statementFiles.chemical, '에이치', '약품명세서'),
+      files: selectStatement(statementFiles.chemical, vendorKw.medicine, '약품명세서'),
       isCertGrid: false, isVertical: false,
       imgWidthMm: 80.3, imgHeightMm: 51.6
     },
@@ -565,7 +570,7 @@ async function generateCheongjuHwpReport({
       fields: ['약품계산서'],
       bookmarks: ['약품계산서', '약품_세금계산서', '약품비_세금계산서', 'chemical_invoice'],
       keywords: ['약품비(세금계산서)', '약품(세금계산서)'],
-      files: findFiles(invoiceDirs, '에이치', true),
+      files: findAllByKeywords(vendorKw.medicine, (kw) => findFiles(invoiceDirs, kw, true)),
       isCertGrid: false, isVertical: false,
       imgWidthMm: 80.3, imgHeightMm: 51.6
     },
@@ -573,7 +578,7 @@ async function generateCheongjuHwpReport({
       fields: ['약품입금표'],
       bookmarks: ['약품입금표', '약품_입금증', 'chemical_deposit'],
       keywords: ['약품비(입금증)', '약품입금표', '약품(입금증)'],
-      files: findFiles(depositDirs, '에이치', true),
+      files: findAllByKeywords(vendorKw.medicine, (kw) => findFiles(depositDirs, kw, true)),
       isCertGrid: false, isVertical: false,
       imgWidthMm: 80.3, imgHeightMm: 28.0
     },
@@ -599,7 +604,7 @@ async function generateCheongjuHwpReport({
       fields: ['슬러지계산서'],
       bookmarks: ['슬러지계산서', '슬러지_계산서', '슬러지처리비_계산서', 'sludge_invoice'],
       keywords: ['슬러지처리비(계산서)', '슬러지계산서', '슬러지(계산서)', '슬러지처리비'],
-      files: findFiles(invoiceDirs, '국민환경', true).filter(file => path.basename(file).startsWith('계산서_')),
+      files: findAllByKeywords(vendorKw.sludge, (kw) => findFiles(invoiceDirs, kw, true)).filter(file => path.basename(file).startsWith('계산서_')),
       required: false,
       isCertGrid: false, isVertical: false,
       imgWidthMm: 80.3, imgHeightMm: 51.6
@@ -608,7 +613,7 @@ async function generateCheongjuHwpReport({
       fields: ['슬러지입금표'],
       bookmarks: ['슬러지입금표', '슬러지_입금증', 'sludge_deposit'],
       keywords: ['슬러지처리비(입금증)', '슬러지(입금증)', '슬러지입금표'],
-      files: mergeUnique(findFiles(depositDirs, '국민환경', true), findFiles(depositDirs, '슬러지', true)),
+      files: findAllByKeywords(vendorKw.sludge, (kw) => findFiles(depositDirs, kw, true)),
       required: false,
       isCertGrid: false, isVertical: false,
       imgWidthMm: 80.3, imgHeightMm: 28.0

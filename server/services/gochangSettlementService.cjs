@@ -10,6 +10,7 @@ const { resolveTemplateFilePath } = require('./settlementService.cjs');
 const { getBigQueryClient, DATASET_ID } = require('./bigQueryClientService.cjs');
 const { drive, downloadDriveFileBuffer } = require('./driveService.cjs');
 const { getEvidenceCacheDir, ensureSettlementEvidence } = require('./settlementEvidenceSyncService.cjs');
+const { getSiteVendorKeywords, buildVendorPattern } = require('./settlementVendorResolver.cjs');
 
 const SITES_CONFIG = {
   mokpo: {
@@ -126,15 +127,21 @@ async function getGochangEvidenceStatus(year, month, direction = 'mokpo') {
     searchDirs.push(path.join(d, '월정산', cfg.dirName, targetYm));
   });
 
+  // 구글 시트 현장별 거래처 매핑 동적 연동
+  const vendorKw = await getSiteVendorKeywords({ siteId: cfg.siteId, siteName: cfg.name });
+  const chemPat = buildVendorPattern(vendorKw.medicine);
+  const kitPat = buildVendorPattern(vendorKw.kit);
+  const waterPat = buildVendorPattern(vendorKw.water);
+
   const dirRegex = new RegExp(`고창.*${dirKey}`, 'i');
   const salesService = findLocalImageFile(searchDirs, new RegExp(`고창.*${dirKey}.*용역|용역.*고창.*${dirKey}`, 'i'), { mustStartWith: '매출' })
     || findLocalImageFile(searchDirs, new RegExp(`고창.*${dirKey}.*용역`, 'i'));
-  const chemical = findLocalImageFile(searchDirs, new RegExp(`고창.*${dirKey}.*(?:에이치디이앤씨|에이치디이엔씨|에이치디|에이치|영일과학상사|영일과학|영일|약품)|(?:에이치디이앤씨|에이치디이엔씨|에이치디|에이치|영일과학상사|영일과학|영일|약품).*고창.*${dirKey}`, 'i'), { excludePattern: /^매출/i })
-    || findLocalImageFile(searchDirs, new RegExp(`고창.*(?:에이치디이앤씨|에이치디이엔씨|에이치디|에이치|영일과학상사|영일과학|영일|약품)`, 'i'), { excludePattern: /^매출/i })
-    || findLocalImageFile(searchDirs, /에이치디이앤씨|에이치디이엔씨|에이치디|에이치|영일과학상사|영일과학|영일|약품/i, { excludePattern: /^매출/i });
-  const kit = findLocalImageFile(searchDirs, new RegExp(`고창.*${dirKey}.*케이엠|케이엠.*고창.*${dirKey}`, 'i'), { excludePattern: /^매출/i })
+  const chemical = findLocalImageFile(searchDirs, new RegExp(`고창.*${dirKey}.*(?:${chemPat})|(?:${chemPat}).*고창.*${dirKey}`, 'i'), { excludePattern: /^매출/i })
+    || findLocalImageFile(searchDirs, new RegExp(`고창.*(?:${chemPat})`, 'i'), { excludePattern: /^매출/i })
+    || findLocalImageFile(searchDirs, new RegExp(`(?:${chemPat})`, 'i'), { excludePattern: /^매출/i });
+  const kit = findLocalImageFile(searchDirs, new RegExp(`고창.*${dirKey}.*(?:${kitPat})|(?:${kitPat}).*고창.*${dirKey}`, 'i'), { excludePattern: /^매출/i })
     || findLocalImageFile(searchDirs, new RegExp(`고창.*${dirKey}.*(?:키트|시약)`, 'i'), { excludePattern: /^매출/i });
-  const waterQuality = findLocalImageFile(searchDirs, new RegExp(`고창.*${dirKey}.*대신|대신.*고창.*${dirKey}`, 'i'), { excludePattern: /^매출/i })
+  const waterQuality = findLocalImageFile(searchDirs, new RegExp(`고창.*${dirKey}.*(?:${waterPat})|(?:${waterPat}).*고창.*${dirKey}`, 'i'), { excludePattern: /^매출/i })
     || findLocalImageFile(searchDirs, new RegExp(`고창.*${dirKey}.*수질분석`, 'i'), { excludePattern: /^매출/i });
 
   const test1 = findLocalImageFile(searchDirs, new RegExp(`고창.*${dirKey}.*1차|1차.*(?:MLSS|성적서)`, 'i'));

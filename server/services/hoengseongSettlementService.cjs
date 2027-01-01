@@ -21,6 +21,7 @@ const { resolveTemplateFilePath, ensureTemplateFileAsync } = require('./settleme
 const { ensureSettlementEvidence, getEvidenceCacheDir } = require('./settlementEvidenceSyncService.cjs');
 const { getMonthlyPhotoSummary } = require('./photoExportService.cjs');
 const { downloadDriveFileBuffer } = require('./driveService.cjs');
+const { getSiteVendorKeywords, buildVendorRegex } = require('./settlementVendorResolver.cjs');
 
 const KEY_FILE = path.join(__dirname, '../config/work-jindan-194620a46d59.json');
 const DATASET = 'daily_log_system';
@@ -813,20 +814,21 @@ async function generateHoengseongKitMedReport(year, month, direction = 'gangneun
   const outDir = path.join(desktop, '월정산', '횡성마감자료', targetYm);
 
   // 1. Google Drive 증빙 동기화 및 BigQuery 월 데이터 조회 병행
-  const [, data, photoSummary] = await Promise.all([
+  const [, data, photoSummary, vendorKw] = await Promise.all([
     ensureSettlementEvidence({ siteName: cfg.name, year: numYear, month: numMonth }).catch(() => null),
     fetchHoengseongData(cfg, numYear, numMonth),
-    getMonthlyPhotoSummary(cfg.name, numYear, numMonth).catch(() => null),
+    getMonthlyPhotoSummary({ siteName: cfg.name, year: numYear, month: numMonth }).catch(() => null),
+    getSiteVendorKeywords({ siteId: cfg.siteId, siteName: cfg.name }),
   ]);
 
-  // 2. 계산서(케이엠 / 영일) 탐색
+  // 2. 계산서(구글 시트 현장별 거래처 매핑 동적 연동) 탐색
   const invoiceDirs = [
     getEvidenceCacheDir('계산서', targetYm),
     outDir,
     path.join(outDir, '계산서'),
   ];
-  const kitInvoicePath = findHoengseongInvoiceFile(invoiceDirs, cfg.dirLabel, /케이엠|키트|분석키트/i);
-  const medInvoicePath = findHoengseongInvoiceFile(invoiceDirs, cfg.dirLabel, /영일|에이치디|약품/i);
+  const kitInvoicePath = findHoengseongInvoiceFile(invoiceDirs, cfg.dirLabel, buildVendorRegex(vendorKw.kit));
+  const medInvoicePath = findHoengseongInvoiceFile(invoiceDirs, cfg.dirLabel, buildVendorRegex(vendorKw.medicine));
 
   // 3. 약품입고 사진 2장 탐색 (없으면 해당 셀 비움, 키트사진은 템플릿 원본 그대로 유지)
   const medPhotos = [];
@@ -834,10 +836,12 @@ async function generateHoengseongKitMedReport(year, month, direction = 'gangneun
   for (const item of driveMedFiles.slice(0, 2)) {
     try {
       let rawBuf = null;
-      if (item.path && fs.existsSync(item.path)) {
-        rawBuf = fs.readFileSync(item.path);
-      } else if (item.id) {
-        rawBuf = await downloadDriveFileBuffer(item.id);
+      const localSrc = item.localPath || item.path;
+      const driveId = item.driveFileId || item.id;
+      if (localSrc && fs.existsSync(localSrc)) {
+        rawBuf = fs.readFileSync(localSrc);
+      } else if (driveId) {
+        rawBuf = await downloadDriveFileBuffer(driveId);
       }
       if (rawBuf) {
         medPhotos.push(await normalizeImageToJpegBuffer(rawBuf, 1200, 88));

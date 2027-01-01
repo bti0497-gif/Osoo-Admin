@@ -30,6 +30,7 @@ const JSZip = require('jszip');
 const { resolveTemplateFilePath } = require('./settlementService.cjs');
 const { drive, downloadDriveFileBuffer } = require('./driveService.cjs');
 const { getEvidenceCacheDir, ensureSettlementEvidence } = require('./settlementEvidenceSyncService.cjs');
+const { getSiteVendorKeywords } = require('./settlementVendorResolver.cjs');
 
 function findDesktopDirectories() {
   const home = process.env.USERPROFILE || 'C:\\Users\\ASUS';
@@ -159,30 +160,33 @@ async function getGeumwangEvidenceStatus(year, month) {
   // 2. 위탁관리비입금표 (선택적)
   const salesReceipt = findFile(searchDirs, f => fileMatches(f, ['금왕'], ['용역비', '위탁', '관리비'], ['매출계산서', '계산서']) && (f.includes('입금') || f.includes('이체')));
 
-  // 3. 약품비계산서: 매입계산서 (영일과학상사 / 에이치디이앤씨 / 약품) - 매출 제외
-  const chemical = findFile(searchDirs, f => !f.startsWith('매출') && fileMatches(f, ['금왕'], ['영일과학상사', '영일과학', '영일', '에이치디이앤씨', '에이치디이엔씨', '에이치디', '에이치', '약품']) && f.includes('계산서'))
-    || findFile(searchDirs, f => !f.startsWith('매출') && fileMatches(f, ['금왕'], ['영일', '에이치', '약품']));
+  // 구글 시트 현장별 거래처 매핑 동적 연동
+  const vendorKw = await getSiteVendorKeywords({ siteName: '금왕휴게소(평택방향)' });
+
+  // 3. 약품비계산서: 매입계산서 - 매출 제외
+  const chemical = findFile(searchDirs, f => !f.startsWith('매출') && fileMatches(f, ['금왕'], vendorKw.medicine) && f.includes('계산서'))
+    || findFile(searchDirs, f => !f.startsWith('매출') && fileMatches(f, ['금왕'], vendorKw.medicine));
 
   // 4. 약품비입금표
-  const chemicalReceipt = findFile(searchDirs, f => fileMatches(f, ['금왕'], ['영일과학상사', '영일과학', '영일', '에이치디이앤씨', '에이치디이엔씨', '에이치디', '에이치', '약품'], ['계산서']) && (f.includes('입금') || f.includes('이체')));
+  const chemicalReceipt = findFile(searchDirs, f => fileMatches(f, ['금왕'], vendorKw.medicine, ['계산서']) && (f.includes('입금') || f.includes('이체')));
 
-  // 5. 분석키트계산서: 매입계산서 (케이엠에스씨 / 케이엠) - 매출 제외
-  const kit = findFile(searchDirs, f => !f.startsWith('매출') && fileMatches(f, ['금왕'], ['케이엠', '키트']) && f.includes('계산서'));
+  // 5. 분석키트계산서: 매입계산서 - 매출 제외
+  const kit = findFile(searchDirs, f => !f.startsWith('매출') && fileMatches(f, ['금왕'], vendorKw.kit) && f.includes('계산서'));
 
   // 6. 분석키트입금표
-  const kitReceipt = findFile(searchDirs, f => fileMatches(f, ['금왕'], ['케이엠', '키트'], ['계산서']) && (f.includes('입금') || f.includes('이체')));
+  const kitReceipt = findFile(searchDirs, f => fileMatches(f, ['금왕'], vendorKw.kit, ['계산서']) && (f.includes('입금') || f.includes('이체')));
 
-  // 7. 수질분석비계산서: 매입계산서 (대신환경기술 / 대신) - 매출 제외
-  const waterQuality = findFile(searchDirs, f => !f.startsWith('매출') && fileMatches(f, ['금왕'], ['대신', '수질']) && (f.includes('계산서') || f.includes('게산서')));
+  // 7. 수질분석비계산서: 매입계산서 - 매출 제외
+  const waterQuality = findFile(searchDirs, f => !f.startsWith('매출') && fileMatches(f, ['금왕'], vendorKw.water) && (f.includes('계산서') || f.includes('게산서')));
 
   // 8. 수질분석입금표
-  const waterReceipt = findFile(searchDirs, f => fileMatches(f, ['금왕'], ['대신', '수질'], ['계산서']) && (f.includes('입금') || f.includes('이체')));
+  const waterReceipt = findFile(searchDirs, f => fileMatches(f, ['금왕'], vendorKw.water, ['계산서']) && (f.includes('입금') || f.includes('이체')));
 
-  // 9. 슬러지계산서: 매입계산서 (충북위생사 / 슬러지) - 매출 및 영수증 제외
-  const sludge = findFile(searchDirs, f => !f.startsWith('매출') && fileMatches(f, ['금왕'], ['충북위생사', '슬러지'], ['영수증', '필증']) && f.includes('계산서'));
+  // 9. 슬러지계산서: 매입계산서 - 매출 및 영수증 제외
+  const sludge = findFile(searchDirs, f => !f.startsWith('매출') && fileMatches(f, ['금왕'], vendorKw.sludge, ['영수증', '필증']) && f.includes('계산서'));
 
   // 10. 슬러지입금표
-  const sludgeReceipt = findFile(searchDirs, f => fileMatches(f, ['금왕'], ['충북위생사', '슬러지'], ['계산서']) && (f.includes('입금') || f.includes('이체')));
+  const sludgeReceipt = findFile(searchDirs, f => fileMatches(f, ['금왕'], vendorKw.sludge, ['계산서']) && (f.includes('입금') || f.includes('이체')));
 
   // 11. 청소필증 (현장관리자용 앱 미설치 -> 로컬 탐색, 없으면 Optional 통과)
   const cleaningCert = findFile(searchDirs, f => !f.startsWith('매출') && fileMatches(f, ['금왕'], ['청소필증', '영수증', '슬러지계산서']));

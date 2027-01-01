@@ -8,6 +8,10 @@ const { getDesktopDirectories, getEvidenceCacheDir } = require('./settlementEvid
 const {
   ensureTemplateFromDrive,
 } = require('./settlementTemplateDriveService.cjs');
+const {
+  getSiteVendorKeywords,
+  getCachedSiteVendorKeywords,
+} = require('./settlementVendorResolver.cjs');
 
 const STATEMENT_TEMPLATES = {
   waterQuality: {
@@ -151,9 +155,18 @@ function getCheongjuInvoiceCandidateDirs(targetYm) {
   return [...new Set(dirs.filter(Boolean))];
 }
 
-function findCheongjuInvoiceFile(targetYm, type) {
-  const keywords = INVOICE_KEYWORDS_BY_TYPE[type];
-  if (!targetYm || !keywords) return null;
+function findCheongjuInvoiceFile(targetYm, type, extraKeywords = null) {
+  const baseKeywords = INVOICE_KEYWORDS_BY_TYPE[type];
+  if (!targetYm || !baseKeywords) return null;
+
+  const typeToResolverKey = { waterQuality: 'water', kit: 'kit', chemical: 'medicine' };
+  const resolverKey = typeToResolverKey[type];
+  const cachedKw = resolverKey ? (getCachedSiteVendorKeywords({ siteName: '청주휴게소(서울방향)' })[resolverKey] || []) : [];
+  const keywords = Array.from(new Set([
+    ...(Array.isArray(extraKeywords) ? extraKeywords : []),
+    ...cachedKw,
+    ...baseKeywords,
+  ]));
 
   const dirs = getCheongjuInvoiceCandidateDirs(targetYm);
   const candidates = [];
@@ -415,6 +428,7 @@ function parseJsonFromGeminiText(rawText) {
  * Gemini 비전으로 청주 계산서 이미지에서 작성일자·공급가액·약품 품목(수량/단가)을 자동 추출
  */
 async function extractCheongjuInvoiceFields(targetYm, type, options = {}) {
+  await getSiteVendorKeywords({ siteName: '청주휴게소(서울방향)' }).catch(() => null);
   const found = findCheongjuInvoiceFile(targetYm, type);
   if (!found || !fs.existsSync(found.fullPath)) {
     return { found: false, extracted: null, reason: '계산서 이미지가 없습니다.' };

@@ -231,6 +231,10 @@ export function TaxInvoiceManagerView() {
     return [...filtered].sort((a, b) => (a.site_name || '').localeCompare(b.site_name || '', 'ko'));
   }, [siteMaster]);
 
+  const isCheonanSepticSalesSite = useCallback((siteName = '') => {
+    return String(siteName || '').includes('천안');
+  }, []);
+
   // 미지정 현장 목록 (해당 현장이 취급하는 모든 필수 카테고리가 100% 완료되어야만 미지정 목록에서 제외됨!)
   const availableSites = useMemo(() => {
     return sortedSites.filter(s => {
@@ -242,6 +246,12 @@ export function TaxInvoiceManagerView() {
 
       if (invoiceType === 'sales') {
         const isSalesDone = usedSiteCategories.has(`${sId}_용역비`);
+        if (isCheonanSepticSalesSite(s.site_name)) {
+          // 천안휴게소 매출계산서: 용역비 · 슬러지 · 부패조를 각각 독립 매칭
+          const isSludgeDone = usedSiteCategories.has(`${sId}_슬러지`);
+          const isSepticDone = usedSiteCategories.has(`${sId}_부패조`);
+          return !(isSalesDone && isSludgeDone && isSepticDone);
+        }
         const sludgeMatchCount = getSalesCategoryCount(sId, '슬러지');
         const requiredSludgeCount = catCfg.hasSludge2 ? 2 : (catCfg.hasSludge1 ? 1 : 0);
         const isSludgeDone = requiredSludgeCount === 0 || sludgeMatchCount >= requiredSludgeCount || usedSiteCategories.has(`${sId}_슬러지`);
@@ -261,7 +271,7 @@ export function TaxInvoiceManagerView() {
         return !isAllPurchaseDone;
       }
     });
-  }, [sortedSites, usedSiteCategories, usedPurchaseCategories, siteSearch, invoiceType, getSiteCategoryConfig, getSalesCategoryCount, getPurchaseCategoryCount]);
+  }, [sortedSites, usedSiteCategories, usedPurchaseCategories, siteSearch, invoiceType, getSiteCategoryConfig, getSalesCategoryCount, getPurchaseCategoryCount, isCheonanSepticSalesSite]);
 
   const activePage = pages[selectedPageIndex] || null;
   const activeMatched = activePage ? matchedPages[activePage.id] : null;
@@ -289,7 +299,7 @@ export function TaxInvoiceManagerView() {
     if (invoiceType === 'sales') {
       const chosenCat = categoryOverride || salesCategory;
       filename = `매출계산서_${targetYm}_${site.site_name} ${chosenCat}.jpg`;
-      matchKey = isMultiSludgeVendorSite(site.site_name) && chosenCat === '슬러지'
+      matchKey = !isCheonanSepticSalesSite(site.site_name) && isMultiSludgeVendorSite(site.site_name) && chosenCat === '슬러지'
         ? `${targetSiteId}_${chosenCat}_${activePage.id}`
         : `${targetSiteId}_${chosenCat}`;
       setUsedSiteCategories(prev => new Set([...prev, matchKey]));
@@ -1220,24 +1230,69 @@ export function TaxInvoiceManagerView() {
                             </button>
                           )}
 
-                          {catCfg.hasSludge1 && ((catCfg.hasSludge2
-                            ? getSalesCategoryCount(site.site_id || site.id, '슬러지') >= 2
-                            : usedSiteCategories.has(`${site.site_id || site.id}_슬러지`)) ? (
-                            <span style={{ fontSize: '11px', fontWeight: 800, color: '#15803d', background: '#dcfce7', border: '1px solid #bbf7d0', padding: '3px 8px', borderRadius: '6px', display: 'inline-flex', alignItems: 'center' }}>
-                              ✓ 슬러지 완료 {catCfg.hasSludge2 ? `(${getSalesCategoryCount(site.site_id || site.id, '슬러지')}/2)` : ''}
-                            </span>
+                          {isCheonanSepticSalesSite(site.site_name) ? (
+                            <>
+                              {usedSiteCategories.has(`${site.site_id || site.id}_슬러지`) ? (
+                                <span style={{ fontSize: '11px', fontWeight: 800, color: '#15803d', background: '#dcfce7', border: '1px solid #bbf7d0', padding: '3px 8px', borderRadius: '6px', display: 'inline-flex', alignItems: 'center' }}>
+                                  ✓ 슬러지 완료
+                                </span>
+                              ) : (
+                                <button
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleSelectSite(site, '슬러지');
+                                  }}
+                                  style={{ ...btnRowSludgeStyle, opacity: 1, cursor: 'pointer' }}
+                                  title="이 현장의 슬러지처리비 매출계산서로 지정 (정산서 바인딩 대상)"
+                                >
+                                  슬러지
+                                </button>
+                              )}
+
+                              {usedSiteCategories.has(`${site.site_id || site.id}_부패조`) ? (
+                                <span style={{ fontSize: '11px', fontWeight: 800, color: '#15803d', background: '#dcfce7', border: '1px solid #bbf7d0', padding: '3px 8px', borderRadius: '6px', display: 'inline-flex', alignItems: 'center' }}>
+                                  ✓ 부패조 완료
+                                </span>
+                              ) : (
+                                <button
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleSelectSite(site, '부패조');
+                                  }}
+                                  style={{
+                                    ...btnRowSludgeStyle,
+                                    background: '#f5f3ff',
+                                    color: '#7c3aed',
+                                    border: '1px solid #ddd6fe',
+                                    opacity: 1,
+                                    cursor: 'pointer',
+                                  }}
+                                  title="이 현장의 부패조 청소 매출계산서로 지정 (정산서 슬러지 바인딩 제외)"
+                                >
+                                  부패조
+                                </button>
+                              )}
+                            </>
                           ) : (
-                            <button
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleSelectSite(site, '슬러지');
-                              }}
-                              style={{ ...btnRowSludgeStyle, opacity: 1, cursor: 'pointer' }}
-                              title="이 현장의 슬러지 매출계산서로 지정"
-                            >
-                              슬러지 {catCfg.hasSludge2 && getSalesCategoryCount(site.site_id || site.id, '슬러지') === 1 ? '(1/2)' : ''}
-                            </button>
-                          ))}
+                            catCfg.hasSludge1 && ((catCfg.hasSludge2
+                              ? getSalesCategoryCount(site.site_id || site.id, '슬러지') >= 2
+                              : usedSiteCategories.has(`${site.site_id || site.id}_슬러지`)) ? (
+                              <span style={{ fontSize: '11px', fontWeight: 800, color: '#15803d', background: '#dcfce7', border: '1px solid #bbf7d0', padding: '3px 8px', borderRadius: '6px', display: 'inline-flex', alignItems: 'center' }}>
+                                ✓ 슬러지 완료 {catCfg.hasSludge2 ? `(${getSalesCategoryCount(site.site_id || site.id, '슬러지')}/2)` : ''}
+                              </span>
+                            ) : (
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleSelectSite(site, '슬러지');
+                                }}
+                                style={{ ...btnRowSludgeStyle, opacity: 1, cursor: 'pointer' }}
+                                title="이 현장의 슬러지 매출계산서로 지정"
+                              >
+                                슬러지 {catCfg.hasSludge2 && getSalesCategoryCount(site.site_id || site.id, '슬러지') === 1 ? '(1/2)' : ''}
+                              </button>
+                            ))
+                          )}
                         </div>
                       ) : (
                         <div style={{ display: 'flex', gap: '4px' }}>
