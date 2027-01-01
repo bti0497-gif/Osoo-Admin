@@ -53,6 +53,7 @@ const {
 const {
   findCheongjuInvoiceFile,
   generateCheongjuStatementPng,
+  extractCheongjuInvoiceFields,
 } = require('../services/cheongjuStatementGeneratorService.cjs');
 const {
   generateJukamBusanExcelReport,
@@ -659,6 +660,40 @@ module.exports = function createSettlementRoutes(db, BASE_DIR, appDataPath) {
       return res.status(404).json({ success: false, error: '해당 월의 청주 계산서 이미지를 찾을 수 없습니다.' });
     } catch (err) {
       console.error('[settlementRoutes] 청주 계산서 미리보기 오류:', err);
+      return res.status(500).json({ success: false, error: err.message });
+    }
+  });
+
+  /**
+   * GET /api/settlement/cheongju-invoice-extract
+   * Gemini 비전으로 해당 월 청주 계산서 이미지에서 작성일자·공급가액·약품 품목을 자동 판독
+   */
+  router.get('/cheongju-invoice-extract', async (req, res) => {
+    try {
+      const targetYm = normalizeTargetYm(req.query.targetYm);
+      const type = String(req.query.type || '');
+      const force = req.query.force === '1' || req.query.force === 'true';
+      if (!targetYm || !['waterQuality', 'kit', 'chemical'].includes(type)) {
+        return res.status(400).json({ success: false, error: '유효하지 않은 계산서 판독 요청입니다.' });
+      }
+
+      if (!findCheongjuInvoiceFile(targetYm, type)) {
+        const numYear = parseInt(targetYm.slice(0, 4), 10);
+        const numMonth = parseInt(targetYm.slice(4, 6), 10);
+        try {
+          await ensureSettlementEvidence({ siteName: '청주휴게소(서울방향)', year: numYear, month: numMonth, targetYm });
+        } catch (_) {}
+      }
+
+      const result = await extractCheongjuInvoiceFields(targetYm, type, { force });
+      return res.json({
+        success: true,
+        targetYm,
+        type,
+        ...result,
+      });
+    } catch (err) {
+      console.error('[settlementRoutes] 청주 계산서 자동 판독 오류:', err);
       return res.status(500).json({ success: false, error: err.message });
     }
   });

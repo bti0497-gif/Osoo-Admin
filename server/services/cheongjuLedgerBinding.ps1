@@ -1,4 +1,4 @@
-# Loaded as UTF-8 by the generated automation script.
+﻿# Loaded as UTF-8 by the generated automation script.
 function Get-CellText($cell) {
   return (($cell.SelectNodes('./PARALIST/P/TEXT/CHAR') | ForEach-Object { $_.InnerText }) -join '').Trim()
 }
@@ -19,8 +19,25 @@ function Set-LedgerCell($cell, [string]$value) {
   }
 }
 
+function Get-HwpMlDoc($hwp, [string]$stage) {
+  $raw = $hwp.GetTextFile('HWPML2X', '')
+  if (-not $raw -or [string]::IsNullOrWhiteSpace([string]$raw)) {
+    try { $hwp.Run('LockCommand') | Out-Null } catch {}
+    Start-Sleep -Milliseconds 300
+    $raw = $hwp.GetTextFile('HWPML2X', '')
+  }
+  if (-not $raw -or [string]::IsNullOrWhiteSpace([string]$raw)) {
+    throw "HWPML2X XML 추출 실패 ($stage): 한글 문서가 정상 로드되지 않았거나 보안/임시폴더 접근이 차단되었습니다."
+  }
+  [xml]$parsed = $raw
+  if ($null -eq $parsed) {
+    throw "HWPML2X XML 파싱 실패 ($stage)"
+  }
+  return $parsed
+}
+
 function Set-CheongjuLedgers($hwp, $bindings, $sludge, [int]$year, [int]$month, $workingDoc) {
-  [xml]$doc = $hwp.GetTextFile('HWPML2X', '')
+  $doc = Get-HwpMlDoc $hwp 'Set-CheongjuLedgers'
   $tables = @($doc.SelectNodes('//TABLE'))
   # The month bookmark splits '(7월)' into separate character runs.
   $monthMarks = @($doc.SelectNodes('//BOOKMARK') | Where-Object { $_.GetAttribute('Name') -eq '약품관리대장월' })
@@ -92,7 +109,7 @@ function Set-CheongjuLedgers($hwp, $bindings, $sludge, [int]$year, [int]$month, 
 }
 
 function Test-CheongjuLedgers($hwp, $expected) {
-  [xml]$doc = $hwp.GetTextFile('HWPML2X', '')
+  $doc = Get-HwpMlDoc $hwp 'Test-CheongjuLedgers'
   $tables = @($doc.SelectNodes('//TABLE'))
   $failures = @()
   foreach ($entry in $expected) {
@@ -105,7 +122,7 @@ function Test-CheongjuLedgers($hwp, $expected) {
 }
 
 function Test-CheongjuEvidence($hwp, $tasks) {
-  [xml]$doc = $hwp.GetTextFile('HWPML2X', '')
+  $doc = Get-HwpMlDoc $hwp 'Test-CheongjuEvidence'
   foreach ($name in @('관리비계산서', '수질검사명세서', '약품명세서', '키트명세서', '슬러지계산서', '슬러지입금표')) {
     $task = @($tasks | Where-Object { $_.bookmarks -contains $name })[0]
     $count = @($task.files).Count

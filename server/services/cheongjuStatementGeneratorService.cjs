@@ -50,6 +50,11 @@ const DEFAULT_CHEMICAL_ITEMS = [
 // 클립보드 경합 방지를 위한 Excel COM 직렬화 큐
 let excelExportQueue = Promise.resolve();
 
+// 동일 계산서 파일 중복 판독 방지 메모리 캐시 (key: `${type}|${fullPath}|${mtimeMs}`)
+const invoiceExtractCache = new Map();
+const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
+const GEMINI_CANDIDATE_MODELS = ['gemini-2.5-flash', 'gemini-2.0-flash'];
+
 function normalizeIsoDate(rawDate, fallbackYm) {
   const str = String(rawDate || '').trim();
   const m = str.match(/^(\d{4})[-./](\d{1,2})[-./](\d{1,2})$/);
@@ -201,9 +206,25 @@ function resolveExportScriptPath() {
   return path.join(__dirname, 'cheongjuStatementExport.ps1');
 }
 
+function getSafeTempDir() {
+  const candidates = [];
+  if (process.env.LOCALAPPDATA) candidates.push(path.join(process.env.LOCALAPPDATA, 'Temp'));
+  if (process.env.APPDATA) candidates.push(path.join(process.env.APPDATA, 'Osoo_Admin_App', 'temp'));
+  candidates.push(os.tmpdir());
+  for (const dir of candidates) {
+    try {
+      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+      fs.accessSync(dir, fs.constants.W_OK);
+      return dir;
+    } catch (_) {}
+  }
+  return os.tmpdir();
+}
+
 function runExcelExportScript(configObj) {
   const task = () => new Promise((resolve, reject) => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'osoo_cj_stmt_'));
+    const safeTmp = getSafeTempDir();
+    const tmpDir = fs.mkdtempSync(path.join(safeTmp, 'osoo_cj_stmt_'));
     const workFile = path.join(tmpDir, 'work.xlsx');
     const configPath = path.join(tmpDir, 'config.json');
     const outPng = path.join(tmpDir, 'statement.png');
@@ -227,7 +248,7 @@ function runExcelExportScript(configObj) {
       execFile(
         'powershell.exe',
         ['-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', psScript, '-ConfigPath', configPath],
-        { timeout: 60000, windowsHide: true },
+        { timeout: 60000, windowsHide: true, env: { ...process.env, TEMP: safeTmp, TMP: safeTmp } },
         (err, stdout, stderr) => {
           if (err) {
             const detail = String(stderr || stdout || err.message || '').trim();
@@ -334,6 +355,176 @@ async function generateCheongjuStatementPng({
   };
 }
 
+function cleanChemicalItemName(rawName) {
+  return String(rawName || '')
+    .replace(/\(\s*청주[^)]*\)/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function buildInvoiceExtractPrompt(type) {
+  if (type === 'waterQuality') {
+    return [
+      '이 이미지는 한국 전자세금계산서입니다. 아래 항목을 정확히 읽어 JSON으로만 반환하세요.',
+      '- date: "작성일자" 칸의 날짜 (YYYY-MM-DD 형식)',
+      '- supplyAmount: 상단 "공급가액" 합계 숫자 (정수)',
+      '- taxAmount: 상단 "세액" 합계 숫자 (정수)',
+      '- totalAmount: 하단 "합계금액" 숫자 (정수)',
+      '- bodAmount: 품목에 BOD/5항목 등 일반 수질검사가 별도로 있으면 그 공급가액 정수, 없고 MLSS만 있으면 0',
+      '- mlssAmount: 품목 또는 비고에 MLSS 관련 청구가 있으면 그 공급가액 정수, 없으면 0',
+      '응답 JSON 형식: {"date":"YYYY-MM-DD","supplyAmount":0,"taxAmount":0,"totalAmount":0,"bodAmount":0,"mlssAmount":0}',
+    ].join('\n');
+  }
+  if (type === 'kit') {
+    return [
+      '이 이미지는 한국 전자세금계산서입니다. 아래 항목을 정확히 읽어 JSON으로만 반환하세요.',
+      '- date: "작성일자" 칸의 날짜 (YYYY-MM-DD 형식)',
+      '- supplyAmount: 상단 "공급가액" 숫자 (정수)',
+      '- taxAmount: 상단 "세액" 숫자 (정수)',
+      '- totalAmount: 하단 "합계금액" 숫자 (정수)',
+      '응답 JSON 형식: {"date":"YYYY-MM-DD","supplyAmount":0,"taxAmount":0,"totalAmount":0}',
+    ].join('\n');
+  }
+  return [
+    '이 이미지는 수처리 약품 전자세금계산서입니다. 아래 항목을 정확히 읽어 JSON으로만 반환하세요.',
+    '- date: "작성일자" 칸의 날짜 (YYYY-MM-DD 형식)',
+    '- supplyAmount: 상단 "공급가액" 합계 숫자 (정수)',
+    '- taxAmount: 상단 "세액" 합계 숫자 (정수)',
+    '- totalAmount: 하단 "합계금액" 숫자 (정수)',
+    '- items: 품목 표에 기재된 각 행의 배열. 각 원소는 {"name":"품목명","unit":"규격(예: kg)","qty":수량정수,"price":단가정수}',
+    '  (품목명에서 "(청주(서울)휴게소)" 같은 현장 괄호 표기는 제외하고 순수 약품명만 적으세요)',
+    '응답 JSON 형식: {"date":"YYYY-MM-DD","supplyAmount":0,"taxAmount":0,"totalAmount":0,"items":[{"name":"포도당 40%","unit":"kg","qty":1000,"price":860}]}',
+  ].join('\n');
+}
+
+function getMimeTypeFromExt(filePath) {
+  const ext = path.extname(filePath || '').toLowerCase();
+  if (ext === '.png') return 'image/png';
+  if (ext === '.webp') return 'image/webp';
+  return 'image/jpeg';
+}
+
+function parseJsonFromGeminiText(rawText) {
+  const trimmed = String(rawText || '').trim();
+  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = fenced ? fenced[1].trim() : trimmed;
+  return JSON.parse(candidate);
+}
+
+/**
+ * Gemini 비전으로 청주 계산서 이미지에서 작성일자·공급가액·약품 품목(수량/단가)을 자동 추출
+ */
+async function extractCheongjuInvoiceFields(targetYm, type, options = {}) {
+  const found = findCheongjuInvoiceFile(targetYm, type);
+  if (!found || !fs.existsSync(found.fullPath)) {
+    return { found: false, extracted: null, reason: '계산서 이미지가 없습니다.' };
+  }
+
+  const cacheKey = `${type}|${found.fullPath}|${found.mtimeMs}`;
+  if (!options.force && invoiceExtractCache.has(cacheKey)) {
+    return {
+      found: true,
+      fileName: found.fileName,
+      extracted: invoiceExtractCache.get(cacheKey),
+      cached: true,
+    };
+  }
+
+  const apiKey = process.env.GEMINI_API_KEY || process.env.VITE_GEMINI_API_KEY || '';
+  if (!apiKey) {
+    return { found: true, fileName: found.fileName, extracted: null, reason: 'Gemini API 키가 설정되지 않았습니다.' };
+  }
+
+  const imgBuffer = fs.readFileSync(found.fullPath);
+  const base64Image = imgBuffer.toString('base64');
+  const mimeType = getMimeTypeFromExt(found.fullPath);
+  const prompt = buildInvoiceExtractPrompt(type);
+
+  const requestBody = {
+    contents: [
+      {
+        parts: [
+          { text: prompt },
+          { inline_data: { mime_type: mimeType, data: base64Image } },
+        ],
+      },
+    ],
+    generationConfig: {
+      temperature: 0,
+      maxOutputTokens: 2048,
+      responseMimeType: 'application/json',
+    },
+  };
+
+  let parsed = null;
+  let lastErr = null;
+  for (const modelName of GEMINI_CANDIDATE_MODELS) {
+    try {
+      const response = await fetch(`${GEMINI_API_BASE}/${modelName}:generateContent?key=${apiKey}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(requestBody),
+      });
+      if (!response.ok) {
+        const errText = await response.text();
+        lastErr = new Error(`${modelName} HTTP ${response.status}: ${errText.slice(0, 160)}`);
+        continue;
+      }
+      const data = await response.json();
+      const text = data.candidates?.[0]?.content?.parts?.[0]?.text || '';
+      if (!text) {
+        lastErr = new Error(`${modelName} 빈 응답`);
+        continue;
+      }
+      parsed = parseJsonFromGeminiText(text);
+      break;
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+
+  if (!parsed) {
+    throw lastErr || new Error('계산서 자동 판독에 실패했습니다.');
+  }
+
+  const date = parsed.date ? normalizeIsoDate(parsed.date, targetYm) : '';
+  const supplyAmount = Math.max(0, Math.round(parseNumericAmount(parsed.supplyAmount, 0)));
+  const taxAmount = Math.max(0, Math.round(parseNumericAmount(parsed.taxAmount, 0)));
+  const totalAmount = Math.max(0, Math.round(parseNumericAmount(parsed.totalAmount, 0)));
+
+  let extracted = { date, supplyAmount, taxAmount, totalAmount };
+
+  if (type === 'waterQuality') {
+    let bodAmount = Math.max(0, Math.round(parseNumericAmount(parsed.bodAmount, 0)));
+    let mlssAmount = Math.max(0, Math.round(parseNumericAmount(parsed.mlssAmount, 0)));
+    if (bodAmount === 0 && mlssAmount === 0 && supplyAmount > 0) {
+      mlssAmount = supplyAmount;
+    }
+    extracted = { ...extracted, bodAmount, mlssAmount };
+  } else if (type === 'kit') {
+    extracted = { ...extracted, amount: supplyAmount };
+  } else if (type === 'chemical') {
+    const rawItems = Array.isArray(parsed.items) ? parsed.items : [];
+    const items = rawItems
+      .map((item) => ({
+        name: cleanChemicalItemName(item?.name),
+        unit: String(item?.unit || 'kg').trim() || 'kg',
+        qty: Math.max(0, Math.round(parseNumericAmount(item?.qty, 0))),
+        price: Math.max(0, Math.round(parseNumericAmount(item?.price, 0))),
+      }))
+      .filter((item) => item.name && (item.qty > 0 || item.price > 0));
+    extracted = { ...extracted, items };
+  }
+
+  invoiceExtractCache.set(cacheKey, extracted);
+  return {
+    found: true,
+    fileName: found.fileName,
+    extracted,
+    cached: false,
+  };
+}
+
 module.exports = {
   STATEMENT_TEMPLATES,
   INVOICE_KEYWORDS_BY_TYPE,
@@ -341,4 +532,5 @@ module.exports = {
   findCheongjuInvoiceFile,
   generateCheongjuStatementPng,
   resolveStatementTemplatePath,
+  extractCheongjuInvoiceFields,
 };

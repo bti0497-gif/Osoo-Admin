@@ -4,6 +4,30 @@ const os = require('os');
 const { execFile } = require('child_process');
 const sharp = require('sharp');
 const { getTemplateFilePath } = require('./settlementService.cjs');
+
+/**
+ * C:\WINDOWS\TEMP 등 시스템 임시폴더 권한 제약을 회피하기 위한
+ * 사용자 쓰기 가능 임시 디렉토리 반환 (HWP COM / PowerShell 호환 보장)
+ */
+function getSafeTempDir() {
+  const candidates = [];
+  if (process.env.LOCALAPPDATA) {
+    candidates.push(path.join(process.env.LOCALAPPDATA, 'Temp'));
+  }
+  if (process.env.APPDATA) {
+    candidates.push(path.join(process.env.APPDATA, 'Osoo_Admin_App', 'temp'));
+  }
+  candidates.push(os.tmpdir());
+
+  for (const dir of candidates) {
+    try {
+      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+      fs.accessSync(dir, fs.constants.W_OK);
+      return dir;
+    } catch (_) {}
+  }
+  return os.tmpdir();
+}
 const { ensureSettlementEvidence, getEvidenceCacheDir } = require('./settlementEvidenceSyncService.cjs');
 
 /**
@@ -141,10 +165,15 @@ async function prewarmHwpEngine(force = false) {
   `;
 
   return new Promise((resolve) => {
-    const tempPs1 = path.join(os.tmpdir(), `osoo_hwp_prewarm_${now}.ps1`);
+    const safeTmp = getSafeTempDir();
+    const tempPs1 = path.join(safeTmp, `osoo_hwp_prewarm_${now}.ps1`);
     fs.writeFileSync(tempPs1, '\uFEFF' + psScript, 'utf8');
 
-    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-STA', '-File', tempPs1], { timeout: 15000 }, (err, stdout) => {
+    execFile(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-STA', '-File', tempPs1],
+      { timeout: 15000, env: { ...process.env, TEMP: safeTmp, TMP: safeTmp } },
+      (err, stdout) => {
       try { if (fs.existsSync(tempPs1)) fs.unlinkSync(tempPs1); } catch (_) {}
       isPrewarming = false;
       lastPrewarmTime = Date.now();
@@ -184,7 +213,7 @@ function describeFiles(files) {
 }
 
 function materializeBindingTaskFiles(bindingTasks) {
-  const evidenceWorkingDir = fs.mkdtempSync(path.join(os.tmpdir(), 'osoo_cheongju_hwp_inputs_'));
+  const evidenceWorkingDir = fs.mkdtempSync(path.join(getSafeTempDir(), 'osoo_cheongju_hwp_inputs_'));
   bindingTasks.forEach((task, taskIndex) => {
     task.files = (task.files || []).map((sourcePath, fileIndex) => {
       if (!fs.existsSync(sourcePath)) return sourcePath;
@@ -273,7 +302,8 @@ async function generateCheongjuHwpReport({
   const finalReportPath = outputPath || path.join(defaultOutputDir, finalReportFileName);
 
   // 3. 임시 작업 파일 생성
-  const tempWorkingPath = path.join(os.tmpdir(), `cheongju_hwp_${Date.now()}_${Math.random().toString(36).substring(7)}.hwp`);
+  const safeTmp = getSafeTempDir();
+  const tempWorkingPath = path.join(safeTmp, `cheongju_hwp_${Date.now()}_${Math.random().toString(36).substring(7)}.hwp`);
   fs.copyFileSync(templatePath, tempWorkingPath);
 
   // 슬러지 반출 데이터(flowRows) 보강: 비어있거나 슬러지 행이 없으면 BigQuery에서 직접 조회
@@ -404,7 +434,7 @@ async function generateCheongjuHwpReport({
 
   let mergedChemicalPhotoPath = null;
   if (rawChemPhotos.length > 0) {
-    const mergedOut = path.join(os.tmpdir(), `cheongju_chem_merged_${Date.now()}.jpg`);
+    const mergedOut = path.join(safeTmp, `cheongju_chem_merged_${Date.now()}.jpg`);
     try {
       mergedChemicalPhotoPath = await mergeChemicalPhotos(rawChemPhotos, mergedOut, {
         width: 780,
@@ -607,7 +637,7 @@ async function generateCheongjuHwpReport({
   const usageSummaryJson = JSON.stringify(usageSummary);
   const ledgerBindingScript = fs.readFileSync(path.join(__dirname, 'cheongjuLedgerBinding.ps1'), 'utf8');
 
-  const logPath = path.join(os.tmpdir(), `osoo_hwp_log_${Date.now()}.txt`);
+  const logPath = path.join(safeTmp, `osoo_hwp_log_${Date.now()}.txt`);
 
   const psScript = `
 Add-Type -AssemblyName System.Windows.Forms
@@ -1014,7 +1044,7 @@ try {
 `;
 
   // 임시 .ps1 스크립트 파일 생성 (BOM UTF-8)
-  const tempScriptPath = path.join(os.tmpdir(), `osoo_cheongju_${Date.now()}_${Math.random().toString(36).substring(7)}.ps1`);
+  const tempScriptPath = path.join(safeTmp, `osoo_cheongju_${Date.now()}_${Math.random().toString(36).substring(7)}.ps1`);
   const bomBuffer = Buffer.from('\uFEFF', 'utf8');
   const scriptBuffer = Buffer.from(`[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n${psScript}`, 'utf8');
   fs.writeFileSync(tempScriptPath, Buffer.concat([bomBuffer, scriptBuffer]));
@@ -1023,7 +1053,7 @@ try {
     execFile(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-STA', '-File', tempScriptPath],
-      { windowsHide: true, maxBuffer: 20 * 1024 * 1024 },
+      { windowsHide: true, maxBuffer: 20 * 1024 * 1024, env: { ...process.env, TEMP: safeTmp, TMP: safeTmp } },
       (error, stdout, stderr) => {
         let persistentLogPath = null;
         let automationLog = '';

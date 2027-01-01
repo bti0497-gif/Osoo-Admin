@@ -1,5 +1,5 @@
-import React, { useState, useRef, useMemo } from 'react';
-import { Upload, X, CheckCircle, FileText, AlertCircle, Loader2, Sparkles, ArrowRight } from 'lucide-react';
+import React, { useState, useRef, useMemo, useCallback } from 'react';
+import { Upload, X, CheckCircle, FileText, AlertCircle, Loader2, Sparkles, ArrowRight, RefreshCw } from 'lucide-react';
 import { getApiBase } from '../../../core/api/serverConfig';
 import { CheongjuInvoiceFocusViewer } from './CheongjuInvoiceFocusViewer';
 
@@ -82,6 +82,13 @@ export function CheongjuStatementUploadModal({ isOpen, onClose, year, month, onG
   const [loadingStatus, setLoadingStatus] = useState(false);
   const [generatingSlot, setGeneratingSlot] = useState(null);
   const [dragOverSlot, setDragOverSlot] = useState(null);
+  // 탭별 계산서 자동 판독 상태: idle | loading | done | error
+  const [extractStatus, setExtractStatus] = useState({
+    waterQuality: 'idle',
+    kit: 'idle',
+    chemical: 'idle',
+  });
+  const extractedKeysRef = useRef(new Set());
 
   // 각 명세서별 엑셀 자동 입력 폼 상태
   const [formState, setFormState] = useState(() => {
@@ -121,10 +128,14 @@ export function CheongjuStatementUploadModal({ isOpen, onClose, year, month, onG
         return { waterQuality: null, kit: null, chemical: null };
       });
       setInvoices({ waterQuality: null, kit: null, chemical: null });
+      setExtractStatus({ waterQuality: 'idle', kit: 'idle', chemical: 'idle' });
+      extractedKeysRef.current.clear();
       return;
     }
 
     const defaultDate = getDefaultDateForYm(year, month);
+    extractedKeysRef.current.clear();
+    setExtractStatus({ waterQuality: 'idle', kit: 'idle', chemical: 'idle' });
     setFormState((prev) => ({
       waterQuality: { ...prev.waterQuality, date: defaultDate },
       kit: { ...prev.kit, date: defaultDate },
@@ -212,6 +223,79 @@ export function CheongjuStatementUploadModal({ isOpen, onClose, year, month, onG
     () => SLOTS.find((s) => s.key === activeTab) || SLOTS[0],
     [activeTab]
   );
+
+  // 계산서 이미지에서 날짜·금액(약품 수량/단가)을 Gemini로 자동 판독해 입력창에 프리필
+  const runInvoiceAutoExtract = useCallback(async (key, force = false) => {
+    const ym = `${year}${String(month).padStart(2, '0')}`;
+    const cacheId = `${ym}:${key}`;
+    if (!force && extractedKeysRef.current.has(cacheId)) return;
+    extractedKeysRef.current.add(cacheId);
+
+    setExtractStatus((prev) => ({ ...prev, [key]: 'loading' }));
+    try {
+      const res = await fetch(
+        `${getApiBase()}/api/settlement/cheongju-invoice-extract?targetYm=${ym}&type=${key}${force ? '&force=1' : ''}`
+      );
+      if (!res.ok) throw new Error('판독 요청 실패');
+      const data = await res.json();
+      if (!data.success || !data.extracted) {
+        setExtractStatus((prev) => ({ ...prev, [key]: 'idle' }));
+        return;
+      }
+
+      const ext = data.extracted;
+      setFormState((prev) => {
+        if (key === 'waterQuality') {
+          return {
+            ...prev,
+            waterQuality: {
+              date: ext.date || prev.waterQuality.date,
+              mlssAmount: ext.mlssAmount !== undefined ? String(ext.mlssAmount) : prev.waterQuality.mlssAmount,
+              bodAmount: ext.bodAmount !== undefined ? String(ext.bodAmount) : prev.waterQuality.bodAmount,
+            },
+          };
+        }
+        if (key === 'kit') {
+          return {
+            ...prev,
+            kit: {
+              date: ext.date || prev.kit.date,
+              amount: ext.amount > 0 ? String(ext.amount) : prev.kit.amount,
+            },
+          };
+        }
+        if (key === 'chemical') {
+          const nextItems = Array.isArray(ext.items) && ext.items.length > 0
+            ? ext.items.map((item) => ({
+                name: item.name,
+                unit: item.unit || 'kg',
+                qty: String(item.qty ?? 0),
+                price: String(item.price ?? 0),
+              }))
+            : prev.chemical.items;
+          return {
+            ...prev,
+            chemical: {
+              date: ext.date || prev.chemical.date,
+              items: nextItems,
+            },
+          };
+        }
+        return prev;
+      });
+      setExtractStatus((prev) => ({ ...prev, [key]: 'done' }));
+    } catch {
+      extractedKeysRef.current.delete(cacheId);
+      setExtractStatus((prev) => ({ ...prev, [key]: 'error' }));
+    }
+  }, [year, month]);
+
+  // 활성 탭에 계산서가 로드되면 자동으로 1회 날짜·금액 판독 실행
+  React.useEffect(() => {
+    if (!isOpen) return;
+    if (!invoices[activeTab]) return;
+    void runInvoiceAutoExtract(activeTab, false);
+  }, [isOpen, activeTab, invoices, runInvoiceAutoExtract]);
 
   // 실시간 합계 계산 미리보기
   const waterTotals = useMemo(() => {
@@ -549,13 +633,66 @@ export function CheongjuStatementUploadModal({ isOpen, onClose, year, month, onG
               flexDirection: 'column',
               gap: '10px',
             }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
                 <span style={{ fontSize: '13px', fontWeight: 800, color: activeSlot.color }}>
                   {activeSlot.title}
                 </span>
-                <span style={{ fontSize: '11px', color: '#64748b' }}>
-                  규격 {activeSlot.spec}
-                </span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  {extractStatus[activeTab] === 'loading' && (
+                    <span style={{
+                      fontSize: '10px',
+                      fontWeight: 700,
+                      color: '#2563eb',
+                      background: '#eff6ff',
+                      border: '1px solid #bfdbfe',
+                      padding: '2px 7px',
+                      borderRadius: '999px',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '4px',
+                    }}>
+                      <Loader2 size={11} style={{ animation: 'spin 1s linear infinite' }} />
+                      계산서 읽는 중...
+                    </span>
+                  )}
+                  {extractStatus[activeTab] === 'done' && (
+                    <span style={{
+                      fontSize: '10px',
+                      fontWeight: 700,
+                      color: '#047857',
+                      background: '#d1fae5',
+                      border: '1px solid #a7f3d0',
+                      padding: '2px 7px',
+                      borderRadius: '999px',
+                    }}>
+                      ✓ 계산서 자동 입력됨
+                    </span>
+                  )}
+                  {activeInvoice && (
+                    <button
+                      type="button"
+                      onClick={() => void runInvoiceAutoExtract(activeTab, true)}
+                      disabled={extractStatus[activeTab] === 'loading' || isBusy}
+                      style={{
+                        fontSize: '10px',
+                        fontWeight: 700,
+                        color: '#475569',
+                        background: '#f8fafc',
+                        border: '1px solid #cbd5e1',
+                        borderRadius: '5px',
+                        padding: '2px 7px',
+                        cursor: extractStatus[activeTab] === 'loading' || isBusy ? 'not-allowed' : 'pointer',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '3px',
+                      }}
+                      title="계산서에서 날짜와 금액을 다시 읽어옵니다"
+                    >
+                      <RefreshCw size={10} />
+                      다시 읽기
+                    </button>
+                  )}
+                </div>
               </div>
 
               {/* 공통 거래일자 입력 */}
