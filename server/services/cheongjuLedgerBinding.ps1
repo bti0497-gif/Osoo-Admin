@@ -1,4 +1,4 @@
-﻿# Loaded as UTF-8 by the generated automation script.
+# Loaded as UTF-8 by the generated automation script.
 function Get-CellText($cell) {
   return (($cell.SelectNodes('./PARALIST/P/TEXT/CHAR') | ForEach-Object { $_.InnerText }) -join '').Trim()
 }

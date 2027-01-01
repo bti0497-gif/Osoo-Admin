@@ -504,7 +504,7 @@ async function generateCheongjuHwpReport({
       fields: ['수질검사계산서'],
       bookmarks: ['수질검사계산서', '수질계산서', '수질검사_세금계산서', 'water_quality_invoice'],
       keywords: ['수질검사(세금계산서)', '수질(세금계산서)'],
-      files: findFiles(invoiceDirs, '대신', true),
+      files: mergeUnique(findFiles(invoiceDirs, '대신', true), findFiles(invoiceDirs, '지오', true), findFiles(invoiceDirs, '이오', true)),
       isCertGrid: false, isVertical: false,
       imgWidthMm: 80.3, imgHeightMm: 51.6
     },
@@ -512,7 +512,7 @@ async function generateCheongjuHwpReport({
       fields: ['수질검사입금표'],
       bookmarks: ['수질검사입금표', '수질입금표', '수질검사_입금증', 'water_quality_deposit'],
       keywords: ['수질검사(입금증)', '수질검사입금표', '수질(입금증)'],
-      files: findFiles(depositDirs, '대신', true),
+      files: mergeUnique(findFiles(depositDirs, '대신', true), findFiles(depositDirs, '지오', true), findFiles(depositDirs, '이오', true)),
       isCertGrid: false, isVertical: false,
       imgWidthMm: 80.3, imgHeightMm: 28.0   // 8.03cm × 2.8cm
     },
@@ -635,7 +635,7 @@ async function generateCheongjuHwpReport({
   const ledgerBindings = buildLedgerBindings(usageSummary);
   const sludgeEvents = buildSludgeEvents(effectiveFlowRows, year, month);
   const usageSummaryJson = JSON.stringify(usageSummary);
-  const ledgerBindingScript = fs.readFileSync(path.join(__dirname, 'cheongjuLedgerBinding.ps1'), 'utf8');
+  const ledgerBindingScript = fs.readFileSync(path.join(__dirname, 'cheongjuLedgerBinding.ps1'), 'utf8').replace(/^\uFEFF/, '');
 
   const logPath = path.join(safeTmp, `osoo_hwp_log_${Date.now()}.txt`);
 

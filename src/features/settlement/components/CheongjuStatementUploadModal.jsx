@@ -290,12 +290,13 @@ export function CheongjuStatementUploadModal({ isOpen, onClose, year, month, onG
     }
   }, [year, month]);
 
-  // 활성 탭에 계산서가 로드되면 자동으로 1회 날짜·금액 판독 실행
+  // 활성 탭에 아직 등록된 명세서가 없고 계산서가 로드된 경우에만 자동으로 1회 날짜·금액 판독 실행
   React.useEffect(() => {
     if (!isOpen) return;
+    if (statements[activeTab]) return;
     if (!invoices[activeTab]) return;
     void runInvoiceAutoExtract(activeTab, false);
-  }, [isOpen, activeTab, invoices, runInvoiceAutoExtract]);
+  }, [isOpen, activeTab, invoices, statements, runInvoiceAutoExtract]);
 
   // 실시간 합계 계산 미리보기
   const waterTotals = useMemo(() => {

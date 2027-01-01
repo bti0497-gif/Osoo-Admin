@@ -1541,7 +1541,8 @@ module.exports = function createSettlementRoutes(db, BASE_DIR, appDataPath) {
         const month = parseInt(req.body?.month || (new Date().getMonth() + 1), 10);
         const targetYm = `${year}${String(month).padStart(2, '0')}`;
         diagnosticTargetYm = targetYm;
-        const tempDir = path.join(os.tmpdir(), `osoo_cheongju_stmt_${Date.now()}`);
+        const safeTempRoot = (process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Temp')) || os.tmpdir();
+        const tempDir = path.join(safeTempRoot, `osoo_cheongju_stmt_${Date.now()}`);
         fs.mkdirSync(tempDir, { recursive: true });
 
         diagnosticStage = '증빙자료 로컬 및 Drive 동기화';
